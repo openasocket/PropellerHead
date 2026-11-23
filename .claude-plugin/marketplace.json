@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "propellerhead",
+  "description": "Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.",
+  "owner": {
+    "name": "propellerhead contributors"
+  },
+  "plugins": [
+    {
+      "name": "propellerhead",
+      "description": "Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.",
+      "source": "./",
+      "category": "architecture"
+    }
+  ]
+}

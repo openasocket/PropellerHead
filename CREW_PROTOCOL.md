@@ -3,7 +3,7 @@
 This document defines the inter-agent protocol, single-owner state storage, shared intake queue, message wire envelopes, and cross-session memory/learning architecture for the **5-Character Agent Universe**:
 
 1. 🎯 **`RainMaker`** — **Value Val** (*Value-Based Valentino $\leftrightarrow$ Value-Based Valentina*) — Product Management, Market Analysis, Scope Cutline & Value Gatekeeper
-2. 🧢 **`PropellerHead`** — **Decomp Danny** (*Decomp Danny / Daniel $\leftrightarrow$ Decomp Dani / Daniella*) — Forward Systems/Feature Decomposition, Pre-Mortems & Reverse IR / Post-Mortem Forensics
+2. 🧢 **`PropellerHead`** — **Decomp Danny** (*Decomp Danny / Daniel $\leftrightarrow$ Decomp Dani / Daniella*) — Forward Systems/Feature Decomposition, Pre-Mortems & Reverse Post-Mortem Analysis
 3. 🧔 **`NeckBeard`** — **Ashy Larry** (*Ashy Larry / Lawrence $\leftrightarrow$ Ashy Lari / Lauren*) — Principal Systems, Security & Scale Engineer (`Safe · Fast@Load · Done`)
 4. 🎨 **`Hipster`** — **Slick Sammy** (*Slick Sammy: Samuel $\leftrightarrow$ Samantha*) — Human Experience (UX/DX), Design Taste, Visual Polish & Live-Glass E2E Verifier
 5. 🧨 **`EdgeLord`** — **Ruckus Ronnie** (*Ruckus Ron / Ronald $\leftrightarrow$ Ruckus Ronica / Veronica*) — Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary-Escape Breaker
@@ -74,7 +74,7 @@ Each line is an atomic JSON object appended by `PropellerHead`, `NeckBeard`, `Hi
 ```
 
 ### 2.3 `.propellerhead.json` (Sole Owner: `PropellerHead` / Decomp Danny & Dani)
-Stores **both** Forward Decomposition DAGs (`activeSlices`) and Reverse IR / Post-Mortem causal chains & permanent learned invariants (`invariants`, `causalChains`, `premortems`):
+Stores **both** Forward Decomposition DAGs (`activeSlices`) and Reverse Post-Mortem causal chains & permanent learned invariants (`invariants`, `causalChains`, `premortems`):
 ```json
 {
   "shared": true,
@@ -206,9 +206,9 @@ Scope cut: External AST dependencies, third-party graph libraries.
 Acceptance proof: npm test 21/21 passing + VALID_JS_OK on dashboard.html.
 ```
 
-### 3.2 `PropellerHead` (Decomp Danny/Dani) $\rightarrow$ Forward Decomp / Reverse IR Envelope
+### 3.2 `PropellerHead` (Decomp Danny/Dani) $\rightarrow$ Forward Decomp / Reverse Post-Mortem Envelope
 ```text
-[PROPELLERHEAD-SPEC id=VAL-01 mode=forward|ir slices=2 invariant=INV-01]
+[PROPELLERHEAD-SPEC id=VAL-01 mode=forward|postmortem slices=2 invariant=INV-01]
 Slice 1 (hooks/surface.js): Add ALLOWED_ARCH_ROLES, buildArchitectureMap, sanitizeArchitecture, and Arch Map context line.
 Slice 2 (hooks/band-import.js, hooks/band/dashboard.ts): Persist ws.architecture in workspaces-meta.json and display flows.
 Pre-Mortem Hazard: MAP_BUDGET=680 will truncate the new Arch Map line; raise MAP_BUDGET to 1200.
