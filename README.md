@@ -1,7 +1,6 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/logo.png">
     <img src="assets/logo.png" width="220" alt="PropellerHead — Decomp Danny, the principal systems decomposer and post-mortem root-cause analyst">
   </picture>
 </p>
@@ -13,13 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/openasocket/PropellerHead">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
-      <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed">
-    </picture>
-  </a>
+  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
 </p>
 
 <p align="center">
@@ -32,16 +25,12 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.png">
-    <img src="assets/hero.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
-  </picture>
+  <img src="assets/hero.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
 </p>
 
 <p align="center">
   <strong>Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.</strong><br>
-  <sub>The Systems Architecture, Forward Decomposition, Pre-Mortem Modeling &amp; Post-Mortem Root-Cause Analysis engine in the <a href="CREW_PROTOCOL.md">5-Character Crew Universe</a> (<code>RainMaker</code> · <code>PropellerHead</code> · <code>NeckBeard</code> · <code>Hipster</code> · <code>EdgeLord</code>). Adaptive <strong>Drafting Vellum Light</strong> &amp; <strong>CAD Engineering Dark</strong> themes.</sub>
+  <sub>The Systems Architecture, Forward Decomposition, Pre-Mortem Modeling &amp; Post-Mortem Root-Cause Analysis engine in the <a href="CREW_PROTOCOL.md">5-Character Crew Universe</a> (<code>RainMaker</code> · <code>PropellerHead</code> · <code>NeckBeard</code> · <code>Hipster</code> · <code>EdgeLord</code>).</sub>
 </p>
 
 ---
@@ -60,36 +49,18 @@
       <td align="center">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
-          <source media="(prefers-color-scheme: light)" srcset="assets/logo.png">
           <img src="assets/logo.png" width="180" alt="Decomp Danny — Backwards Snapback Propeller Cap">
         </picture><br><br>
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
-          <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
-          <img src="assets/badge.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny">
-        </picture><br><br>
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
-          <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
-          <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
-        </picture>
+        <img src="assets/badge.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny"><br><br>
+        <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
       </td>
       <td align="center">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dani-dark.png">
-          <source media="(prefers-color-scheme: light)" srcset="assets/logo-dani.png">
           <img src="assets/logo-dani.png" width="180" alt="Decomp Dani — Tilted Newsboy Propeller Hat">
         </picture><br><br>
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dani-dark.png">
-          <source media="(prefers-color-scheme: light)" srcset="assets/badge-dani-light.png">
-          <img src="assets/badge-dani.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani">
-        </picture><br><br>
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
-          <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
-          <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
-        </picture>
+        <img src="assets/badge-dani.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani"><br><br>
+        <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
       </td>
     </tr>
   </tbody>
@@ -414,30 +385,14 @@ Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) run four ze
 ## The PropellerHead Badge & Seal of Survival
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
-    <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed">
-  </picture><br>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dani-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/badge-dani-light.png">
-    <img src="assets/badge-dani.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
-  </picture>
+  <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"><br>
+  <img src="assets/badge-dani.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
-    <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
-  </picture>
+  <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
   &nbsp;&nbsp;
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
-    <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
-  </picture>
+  <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
 </p>
 
 > [!IMPORTANT]
@@ -499,11 +454,5 @@ Zero external dependencies. Node 18 or later (`11/11` unit and 8-harness portabi
 ---
 
 <p align="center">
-  <a href="https://github.com/openasocket/PropellerHead">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
-      <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed">
-    </picture>
-  </a>
+  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
 </p>
