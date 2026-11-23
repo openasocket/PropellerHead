@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
+  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/badge-dark.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/hero.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
+  <img src="assets/hero-dark.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
 </p>
 
 <p align="center">
@@ -51,16 +51,16 @@
           <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
           <img src="assets/logo.png" width="180" alt="Decomp Danny — Backwards Snapback Propeller Cap">
         </picture><br><br>
-        <img src="assets/badge.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny"><br><br>
-        <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+        <img src="assets/badge-dark.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny"><br><br>
+        <img src="assets/seal-dark.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
       </td>
       <td align="center">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dani-dark.png">
           <img src="assets/logo-dani.png" width="180" alt="Decomp Dani — Tilted Newsboy Propeller Hat">
         </picture><br><br>
-        <img src="assets/badge-dani.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani"><br><br>
-        <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+        <img src="assets/badge-dani-dark.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani"><br><br>
+        <img src="assets/seal-dani-dark.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
       </td>
     </tr>
   </tbody>
@@ -385,14 +385,14 @@ Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) run four ze
 ## The PropellerHead Badge & Seal of Survival
 
 <p align="center">
-  <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"><br>
-  <img src="assets/badge-dani.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+  <img src="assets/badge-dark.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"><br>
+  <img src="assets/badge-dani-dark.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
 </p>
 
 <p align="center">
-  <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+  <img src="assets/seal-dark.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
   &nbsp;&nbsp;
-  <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+  <img src="assets/seal-dani-dark.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
 </p>
 
 > [!IMPORTANT]
@@ -454,5 +454,5 @@ Zero external dependencies. Node 18 or later (`11/11` unit and 8-harness portabi
 ---
 
 <p align="center">
-  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
+  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/seal-dark.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
 </p>
