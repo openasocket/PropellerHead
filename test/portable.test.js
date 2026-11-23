@@ -68,6 +68,7 @@ test('repository and skill directory layout matches SPEC.md', () => {
     'skills/propellerhead-gain/SKILL.md',
     'hooks/claude-hooks.json',
     'hooks/lib.js',
+    'hooks/ensemble.js',
     'hooks/decomp.js',
     'hooks/guard.js',
     'hooks/prompt.js',

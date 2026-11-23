@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const pluginDir = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { defaultLevel, defaultPersona, normalizeLevel, rules } = require('../../hooks/lib.js');
+const { defaultLevel, defaultPersona, normalizeLevel, rules, detectCrewEnsemble, formatEnsembleRules } = require('../../hooks/lib.js');
 const { handleSubcommand, parseCommand } = require('../../hooks/prompt.js');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('../../hooks/decomp.js');
 
@@ -19,9 +19,10 @@ function assembleContextPayload(workspaceRoot = process.cwd()) {
   if (!sessionLevel || sessionLevel === 'off') return '';
   const cfg = readProjectConfig(workspaceRoot);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  const blocks = [rules(sessionLevel, persona)];
+  const ensembleInfo = detectCrewEnsemble('propellerhead', workspaceRoot, process.env);
+  const blocks = [formatEnsembleRules(rules(sessionLevel, persona), ensembleInfo)];
   try {
-    const projBlock = formatProjectContext(workspaceRoot);
+    const projBlock = formatProjectContext(workspaceRoot, process.env, { includeCrew: ensembleInfo.isEnsembleLeader });
     if (projBlock) blocks.push(projBlock);
   } catch {}
   try {

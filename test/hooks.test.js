@@ -8,6 +8,7 @@ const { spawnSync } = require('child_process');
 
 const { check, findSecret, findVibesTamper } = require('../hooks/guard');
 const { parseCommand } = require('../hooks/prompt');
+const { detectCrewEnsemble, formatEnsembleRules } = require('../hooks/lib');
 const {
   ALLOWED_FAILURE_CLASSES,
   validateDagSlices,
@@ -510,4 +511,131 @@ test('Pi/Oh My Pi extension, OpenCode/Kilo adapter, and multi-harness installer 
   const claudeRow = dryReport.results.find((r) => r.harness === 'Claude Code');
   assert.strictEqual(claudeRow.detected, true);
   assert.match(installer.formatSyncReport(dryReport), /PropellerHead Multi-Harness Installer & Updater/);
+});
+
+test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and SubagentStart', () => {
+  const dir = tmpState();
+  const fakeHome = tmpState();
+  const stateDir = tmpState();
+  const claudeDir = path.join(fakeHome, '.claude');
+  fs.mkdirSync(path.join(claudeDir, 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.propellerhead.json'), JSON.stringify({
+    shared: true,
+    persona: 'danny',
+    activeInvariant: 'Every parallel DAG slice owns disjoint files',
+  }));
+  fs.writeFileSync(path.join(dir, '.neckbeard.json'), JSON.stringify({
+    shared: true,
+    load: '250 rps',
+  }));
+
+  const baseEnv = {
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    CLAUDE_CONFIG_DIR: claudeDir,
+    PROPELLERHEAD_STATE_DIR: stateDir,
+    XDG_CONFIG_HOME: tmpState(),
+  };
+
+  // 1. Singleton mode when CREW_SOLO_PERSONA=propellerhead (even when .neckbeard.json exists in cwd)
+  const soloInfo = detectCrewEnsemble('propellerhead', dir, { ...baseEnv, CREW_SOLO_PERSONA: 'propellerhead' });
+  assert.strictEqual(soloInfo.isEnsemble, false);
+  assert.strictEqual(soloInfo.isEnsembleLeader, true);
+  assert.deepStrictEqual(soloInfo.installedPeers, ['propellerhead']);
+
+  const soloStart = run('session-start.js', { session_id: 'ENS-SOLO', source: 'startup', cwd: dir }, { ...baseEnv, CREW_SOLO_PERSONA: 'propellerhead' }).hookSpecificOutput.additionalContext;
+  assert.ok(soloStart.includes('End every reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.'));
+  assert.ok(!soloStart.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(soloStart.includes('Crew Peers [active]'));
+
+  // 2. Ensemble Leader mode: propellerhead + neckbeard installed (without rainmaker) -> propellerhead leads
+  const leadInfo = detectCrewEnsemble('propellerhead', dir, baseEnv);
+  assert.strictEqual(leadInfo.isEnsemble, true);
+  assert.strictEqual(leadInfo.isEnsembleLeader, true);
+  assert.strictEqual(leadInfo.leaderId, 'propellerhead');
+  assert.deepStrictEqual(leadInfo.installedPeers, ['propellerhead', 'neckbeard']);
+
+  const leadStart = run('session-start.js', { session_id: 'ENS-LEAD', source: 'startup', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
+  assert.ok(leadStart.includes('[5-Character Crew Ensemble Active: propellerhead -> neckbeard]'));
+  assert.ok(leadStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.'));
+  assert.ok(!leadStart.includes('End every reply with the causal chain or DAG'));
+  assert.ok(leadStart.includes('Crew Peers [active]'));
+
+  const leadSub = run('subagent-start.js', { session_id: 'ENS-LEAD', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
+  assert.ok(leadSub.includes('When acting as the lead specialist for this domain'));
+
+  // 3. Ensemble Follower mode: rainmaker also installed -> rainmaker leads, propellerhead does not duplicate banner or Crew Peers
+  fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({
+    enabledPlugins: {
+      'rainmaker@rainmaker': true,
+      'propellerhead@propellerhead': true,
+      'neckbeard@neckbeard': true,
+    },
+  }));
+  const followerInfo = detectCrewEnsemble('propellerhead', dir, baseEnv);
+  assert.strictEqual(followerInfo.isEnsemble, true);
+  assert.strictEqual(followerInfo.isEnsembleLeader, false);
+  assert.strictEqual(followerInfo.leaderId, 'rainmaker');
+
+  const followerStart = run('session-start.js', { session_id: 'ENS-FOLLOW', source: 'startup', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
+  assert.ok(!followerStart.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(followerStart.includes('When acting as the lead specialist for this domain'));
+  assert.ok(!followerStart.includes('Crew Peers [active]'), 'non-leader must not emit duplicate Crew Peers summary');
+
+  const rawSample = 'Some rule.\nEnd every reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.';
+  assert.strictEqual(formatEnsembleRules(rawSample, soloInfo), rawSample);
+});
+
+test('multi-harness installer coexistence writes Claude, Codex, and Grok multi-plugin configs', () => {
+  const installer = require('../scripts/install-all');
+  const fakeHome = tmpState();
+  const claudeRoot = path.join(fakeHome, '.claude');
+  const claudePlugins = path.join(claudeRoot, 'plugins');
+  const codexRoot = path.join(fakeHome, '.codex');
+  const grokRoot = path.join(fakeHome, '.grok');
+  const grokInstalled = path.join(grokRoot, 'installed-plugins');
+
+  fs.mkdirSync(claudePlugins, { recursive: true });
+  fs.mkdirSync(codexRoot, { recursive: true });
+  fs.mkdirSync(grokInstalled, { recursive: true });
+
+  fs.writeFileSync(path.join(claudeRoot, 'settings.json'), JSON.stringify({
+    enabledPlugins: { 'neckbeard@neckbeard': true },
+  }));
+  fs.writeFileSync(path.join(claudePlugins, 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }));
+  fs.writeFileSync(path.join(codexRoot, 'config.toml'), '[plugins."neckbeard@neckbeard"]\nenabled = true\n');
+  fs.writeFileSync(path.join(grokRoot, 'config.toml'), '[plugins]\nenabled = ["neckbeard"]\nenabled = ["rainmaker"]\n');
+
+  const report = installer.syncAllHarnesses({
+    dryRun: false,
+    autoPull: false,
+    env: { HOME: fakeHome, USERPROFILE: fakeHome, CLAUDE_CONFIG_DIR: claudeRoot, PATH: '' },
+  });
+  assert.strictEqual(report.dryRun, false);
+
+  // Verify Claude Code coexistence files
+  const knownMp = JSON.parse(fs.readFileSync(path.join(claudePlugins, 'known_marketplaces.json'), 'utf8'));
+  assert.strictEqual(knownMp.propellerhead.source.repo, 'openasocket/PropellerHead');
+  const claudeSettings = JSON.parse(fs.readFileSync(path.join(claudeRoot, 'settings.json'), 'utf8'));
+  assert.strictEqual(claudeSettings.enabledPlugins['neckbeard@neckbeard'], true);
+  assert.strictEqual(claudeSettings.enabledPlugins['propellerhead@propellerhead'], true);
+  assert.strictEqual(claudeSettings.extraKnownMarketplaces.propellerhead.source.repo, 'openasocket/PropellerHead');
+  const installedPlugins = JSON.parse(fs.readFileSync(path.join(claudePlugins, 'installed_plugins.json'), 'utf8'));
+  assert.ok(Array.isArray(installedPlugins.plugins['propellerhead@propellerhead']));
+
+  // Verify Codex config.toml
+  const codexToml = fs.readFileSync(path.join(codexRoot, 'config.toml'), 'utf8');
+  assert.ok(codexToml.includes('[marketplaces.propellerhead]'));
+  assert.ok(codexToml.includes('[plugins."propellerhead@propellerhead"]'));
+  assert.ok(codexToml.includes('[plugins."neckbeard@neckbeard"]'));
+
+  // Verify Grok config.toml single merged enabled array + registry.json
+  const grokToml = fs.readFileSync(path.join(grokRoot, 'config.toml'), 'utf8');
+  const enabledLines = grokToml.split('\n').filter((l) => /^enabled\s*=/.test(l.trim()));
+  assert.strictEqual(enabledLines.length, 1, 'Grok config.toml must have a single enabled array under [plugins]');
+  assert.ok(enabledLines[0].includes('"neckbeard"'));
+  assert.ok(enabledLines[0].includes('"rainmaker"'));
+  assert.ok(enabledLines[0].includes('"propellerhead"'));
+  const grokReg = JSON.parse(fs.readFileSync(path.join(grokInstalled, 'registry.json'), 'utf8'));
+  assert.ok(grokReg.repos['propellerhead-local'].plugins.propellerhead);
 });

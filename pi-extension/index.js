@@ -15,6 +15,8 @@ const {
   defaultPersona,
   readGuardStats,
   rules,
+  detectCrewEnsemble,
+  formatEnsembleRules,
 } = require('../hooks/lib.js');
 const {
   readProjectConfig,
@@ -195,9 +197,10 @@ export default function registerPropellerheadPi(host) {
     const cwd = process.cwd();
     const cfg = readProjectConfig(cwd);
     const persona = (cfg && cfg.persona) || defaultPersona();
-    const parts = [rules(activeLevel, persona)];
+    const ensembleInfo = detectCrewEnsemble('propellerhead', cwd, process.env);
+    const parts = [formatEnsembleRules(rules(activeLevel, persona), ensembleInfo)];
     try {
-      const projCtx = formatProjectContext(cwd);
+      const projCtx = formatProjectContext(cwd, process.env, { includeCrew: ensembleInfo.isEnsembleLeader });
       if (projCtx) parts.push(projCtx);
     } catch {}
     try {
