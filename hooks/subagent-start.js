@@ -1,9 +1,17 @@
 'use strict';
-// SubagentStart: inject active PropellerHead ruleset, active slice contract, banned symptom traps,
-// permanent invariants, and Crew peer summary into child subagents.
+// SubagentStart: inject active PropellerHead ruleset (adapted for Singleton vs. Multi-Peer Ensemble coexistence),
+// active slice contract, banned symptom traps, permanent invariants, and Crew peer summary into child subagents.
 // PROPELLERHEAD_SUBAGENTS=0 turns this off.
 
-const { readInput, readLevel, defaultPersona, emitContext, rules } = require('./lib');
+const {
+  readInput,
+  readLevel,
+  defaultPersona,
+  emitContext,
+  rules,
+  detectCrewEnsemble,
+  formatEnsembleRules,
+} = require('./lib');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
 
 (async () => {
@@ -15,10 +23,11 @@ const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = 
   const cwd = input.cwd || process.cwd();
   const cfg = readProjectConfig(cwd);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  let text = rules(level, persona);
+  const ensembleInfo = detectCrewEnsemble('propellerhead', cwd, process.env);
+  let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
 
   try {
-    const ctx = formatProjectContext(cwd);
+    const ctx = formatProjectContext(cwd, process.env, { includeCrew: ensembleInfo.isEnsembleLeader });
     if (ctx) text += '\n\n' + ctx;
   } catch { /* best-effort */ }
 

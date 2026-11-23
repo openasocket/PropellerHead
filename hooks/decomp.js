@@ -844,7 +844,7 @@ function appendCrewInboxProposal(root = process.cwd(), proposal = {}) {
 }
 
 // Formats concise PropellerHead state + DAG status + active invariants + blast-radius flows + Crew peers for SessionStart / SubagentStart.
-function formatProjectContext(root = process.cwd(), env = process.env) {
+function formatProjectContext(root = process.cwd(), env = process.env, options = {}) {
   const cfg = readProjectConfig(root, env);
   const lines = [];
   if (cfg) {
@@ -876,8 +876,10 @@ function formatProjectContext(root = process.cwd(), env = process.env) {
     lines.push(`Topology Seam Map${blast.load ? ` [load: ${blast.load}]` : ''}${entryStr ? ` ingress:${entryStr}` : ''}${flowStr ? ` | flows:${flowStr}` : ''}`);
   }
 
-  const crewLine = formatCrewContext(root);
-  if (crewLine) lines.push(crewLine);
+  if (options.includeCrew !== false) {
+    const crewLine = formatCrewContext(root);
+    if (crewLine) lines.push(crewLine);
+  }
 
   return lines.join('\n').slice(0, CONTEXT_BUDGET);
 }
