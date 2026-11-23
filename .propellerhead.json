@@ -1,0 +1,122 @@
+{
+  "shared": true,
+  "persona": "danny",
+  "activeInvariant": "Every parallel forward DAG slice must own 100% disjoint files, and every reverse IR causal chain must specify both rootMechanism and symptomTrapRejected.",
+  "activeSlice": "SLICE-4: test/hooks.test.js & test/portable.test.js (8-harness parity & DAG/IR verification)",
+  "dagSlices": [
+    {
+      "sliceId": "SLICE-1",
+      "parentTaskId": "PH-01",
+      "owner": "propellerhead",
+      "module": "(root)",
+      "files": [
+        "package.json",
+        "plugin.json",
+        "gemini-extension.json",
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        ".codex-plugin/plugin.json",
+        ".github/copilot-instructions.md",
+        ".github/plugin/plugin.json",
+        ".grok-plugin/marketplace.json"
+      ],
+      "dependsOn": [],
+      "contract": "8-harness manifests sharing identical description pitch and hook split"
+    },
+    {
+      "sliceId": "SLICE-2",
+      "parentTaskId": "PH-01",
+      "owner": "propellerhead",
+      "module": "skills",
+      "files": [
+        "skills/plugin.json",
+        "skills/propellerhead/SKILL.md",
+        "skills/propellerhead-decomp/SKILL.md",
+        "skills/propellerhead-premortem/SKILL.md",
+        "skills/propellerhead-postmortem/SKILL.md",
+        "skills/propellerhead-gain/SKILL.md",
+        "agents/propellerhead.md",
+        "agents/propellerhead-postmortem.md"
+      ],
+      "dependsOn": [],
+      "contract": "5 skills and 2 subagent definitions with AGENTS.md === skills/propellerhead/SKILL.md body parity"
+    },
+    {
+      "sliceId": "SLICE-3",
+      "parentTaskId": "PH-01",
+      "owner": "neckbeard",
+      "module": "hooks",
+      "files": [
+        "hooks/claude-hooks.json",
+        "hooks/lib.js",
+        "hooks/decomp.js",
+        "hooks/guard.js",
+        "hooks/prompt.js",
+        "hooks/session-start.js",
+        "hooks/subagent-start.js",
+        ".opencode/plugins/propellerhead.mjs",
+        "pi-extension/index.js",
+        "scripts/install-all.js"
+      ],
+      "dependsOn": ["SLICE-1", "SLICE-2"],
+      "contract": "Implement validateDagSlices, sanitizeCausalChains, checkPropellerheadJson, Crew interop, and 8-harness installer"
+    },
+    {
+      "sliceId": "SLICE-4",
+      "parentTaskId": "PH-01",
+      "owner": "edgelord",
+      "module": "test",
+      "files": [
+        "test/hooks.test.js",
+        "test/portable.test.js"
+      ],
+      "dependsOn": ["SLICE-3"],
+      "contract": "Unit and portability test suite verifying DAG conflict detection, causal-chain sanitization, censorship, and manifest parity"
+    }
+  ],
+  "premortems": [
+    {
+      "id": "PRE-01",
+      "boundary": "hooks/decomp.js->fs",
+      "classification": "state-race",
+      "hazard": "Parallel subagents editing overlapping files at the same DAG topological depth causing merge conflicts",
+      "mitigation": "Enforce transitive ancestor & same-depth disjoint file validation in validateDagSlices and PreToolUse checkPropellerheadJson"
+    },
+    {
+      "id": "PRE-02",
+      "boundary": "hooks/guard.js->fs",
+      "classification": "symptom-mask",
+      "hazard": "Agents recording symptom-only bug fixes without naming the banned downstream symptom trap",
+      "mitigation": "Require both rootMechanism and symptomTrapRejected in sanitizeCausalChains and checkPropellerheadJson"
+    }
+  ],
+  "causalChains": [
+    {
+      "id": "IR-01",
+      "classification": "symptom-mask",
+      "symptom": "Downstream null checks and try/catch blocks mask corrupt upstream state transitions across sibling modules",
+      "trigger": "Unstructured bug patching without upstream flow trace or variant scan",
+      "rootMechanism": "Missing structural requirement for rootMechanism, symptomTrapRejected, and architecture.flows variant search in .propellerhead.json",
+      "symptomTrapRejected": "Do not allow causalChains entries without both rootMechanism and symptomTrapRejected",
+      "variantsFound": [
+        "hooks/decomp.js",
+        "hooks/guard.js"
+      ],
+      "invariantId": "INV-01"
+    }
+  ],
+  "invariants": [
+    {
+      "id": "INV-01",
+      "module": "hooks",
+      "rule": "Every parallel forward DAG slice must own 100% disjoint files, and every reverse IR causal chain must specify both rootMechanism and symptomTrapRejected.",
+      "testFile": "test/hooks.test.js"
+    },
+    {
+      "id": "INV-02",
+      "module": "skills",
+      "rule": "AGENTS.md and skills/propellerhead/SKILL.md body after YAML frontmatter must remain byte-for-byte identical (<= 110 lines).",
+      "testFile": "test/portable.test.js"
+    }
+  ]
+}

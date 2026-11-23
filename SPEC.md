@@ -4,7 +4,7 @@
 
 Build **`PropellerHead`** (`openasocket/PropellerHead`), a 100% standalone, zero-dependency, 8-harness AI agent plugin framework starring **`Decomp Danny`** (**Decomp Danny / Daniel** $\leftrightarrow$ **Decomp Dani / Daniella**).
 
-`PropellerHead` shares the multi-harness portability architecture of `NeckBeard` (`Claude Code`, `OpenAI Codex`, `GitHub Copilot CLI`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`) while owning **Forward Systems/Feature Decomposition (`Decomp`), Pre-Mortem Failure Modeling, and Reverse Incident Response (`IR`) / Post-Mortem Forensics**.
+`PropellerHead` shares the multi-harness portability architecture of `NeckBeard` (`Claude Code`, `OpenAI Codex`, `GitHub Copilot CLI`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`) while owning **Forward Systems/Feature Decomposition (`Decomp`), Pre-Mortem Failure Modeling, and Reverse Post-Mortem Analysis (`Post-Mortem`)**.
 
 ---
 
@@ -37,13 +37,13 @@ PropellerHead/
 │   └── index.js                        # Pi & Oh My Pi TUI status bar & /propellerhead (/danny, /decomp) commands
 ├── agents/
 │   ├── propellerhead.md                # Native subagent definition (@propellerhead / Decomp Danny & Dani)
-│   └── propellerhead-ir.md             # Read-only IR / Post-Mortem & Pre-Mortem subagent
+│   └── propellerhead-postmortem.md     # Read-only Post-Mortem Analysis & Pre-Mortem subagent
 ├── skills/
 │   ├── plugin.json
 │   ├── propellerhead/SKILL.md          # Core Decomposition Ladder & 3 Gates (Atomic, Root-Proven, Immunized)
 │   ├── propellerhead-decomp/SKILL.md   # Branch 1 (Forward): Feature/system -> disjoint-file DAG slices for parallel agents
 │   ├── propellerhead-premortem/SKILL.md# Branch 2 (Pre-Mortem): Pre-code failure-mode & load/race hazard analysis
-│   ├── propellerhead-ir/SKILL.md       # Branch 3 (Reverse): 5-Whys, Fault-Tree post-mortem, symptom-trap ban & variants
+│   ├── propellerhead-postmortem/SKILL.md# Branch 3 (Reverse): 5-Whys, Fault-Tree post-mortem analysis, symptom-trap ban & variants
 │   └── propellerhead-gain/SKILL.md     # Local telemetry: DAG slices shipped, symptom traps blocked, variant multiplier
 ├── hooks/
 │   ├── claude-hooks.json               # SessionStart, SubagentStart, UserPromptSubmit, PreToolUse
@@ -64,14 +64,14 @@ PropellerHead/
 
 ## 3. Core Functional Requirements for Maestro Implementation
 
-### 3.1 Single-Owner Decomposition & Forensics Store (`.propellerhead.json`)
+### 3.1 Single-Owner Decomposition & Post-Mortem Store (`.propellerhead.json`)
 - **`hooks/decomp.js`:**
   - Manages `.propellerhead.json` (shared in Git by default; `/propellerhead share off` moves it to `~/.config/propellerhead/projects/<repo>-<hash>.json`).
   - Supports `"persona": "danny" | "dani"` (toggled via `/propellerhead persona danny|dani` or `/danny persona dani`).
   - Validates **Forward DAG Slices (`validateDagSlices(slices)`)**:
     - Checks for cyclic dependencies (`dependsOn` cycle detection).
     - Checks that parallel slices (slices at the same topological depth with no dependency edge between them) have **100% disjoint `files` arrays** so parallel Claude Agent Team teammates or worker subagents never collide on the same file.
-  - Validates **Reverse IR Causal Chains (`sanitizeCausalChains(chains)`)**:
+  - Validates **Post-Mortem Causal Chains (`sanitizeCausalChains(chains)`)**:
     - Restricts failure classification tags to a closed enum: `['state-race', 'unvalidated-edge', 'partial-write', 'retry-storm', 'auth-bypass', 'schema-drift', 'budget-truncation', 'resource-leak', 'symptom-mask']`.
     - Requires every causal chain to specify `rootMechanism` and `symptomTrapRejected` (preventing symptom-only patches).
   - Enforces strict censorship (`checkPropellerheadJson`): strips and blocks any secrets, URLs, internal hostnames, IPv4/IPv6 addresses, emails, or absolute local paths.

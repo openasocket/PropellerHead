@@ -1,0 +1,206 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const PITCH = 'Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.';
+
+function p(rel) {
+  return path.join(ROOT, rel);
+}
+
+function readText(rel) {
+  return fs.readFileSync(p(rel), 'utf8');
+}
+
+function readJson(rel) {
+  return JSON.parse(readText(rel));
+}
+
+test('hook file split and host adapter manifests', () => {
+  assert.strictEqual(fs.existsSync(p('hooks/hooks.json')), false);
+  assert.strictEqual(fs.existsSync(p('hooks/claude-hooks.json')), true);
+
+  const claudePlugin = readJson('.claude-plugin/plugin.json');
+  const codexPlugin = readJson('.codex-plugin/plugin.json');
+  assert.ok(Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')));
+  assert.ok(typeof codexPlugin.hooks === 'string' && codexPlugin.hooks.includes('hooks/claude-hooks.json'));
+
+  for (const manifest of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+    assert.strictEqual('hooks' in readJson(manifest), false, `${manifest} must not have a hooks key`);
+  }
+
+  const grokMarketplace = readJson('.grok-plugin/marketplace.json');
+  assert.strictEqual(grokMarketplace.plugins[0].source, './skills');
+
+  const geminiExt = readJson('gemini-extension.json');
+  assert.strictEqual(geminiExt.contextFileName, 'AGENTS.md');
+});
+
+test('repository and skill directory layout matches SPEC.md', () => {
+  for (const required of [
+    'AGENTS.md',
+    'README.md',
+    'SPEC.md',
+    'CREW_PROTOCOL.md',
+    'assets/hero.jpg',
+    'package.json',
+    'plugin.json',
+    'gemini-extension.json',
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/marketplace.json',
+    '.codex-plugin/plugin.json',
+    '.github/copilot-instructions.md',
+    '.github/plugin/plugin.json',
+    '.grok-plugin/marketplace.json',
+    '.opencode/plugins/propellerhead.mjs',
+    'pi-extension/index.js',
+    'agents/propellerhead.md',
+    'agents/propellerhead-postmortem.md',
+    'skills/plugin.json',
+    'skills/propellerhead/SKILL.md',
+    'skills/propellerhead-decomp/SKILL.md',
+    'skills/propellerhead-premortem/SKILL.md',
+    'skills/propellerhead-postmortem/SKILL.md',
+    'skills/propellerhead-gain/SKILL.md',
+    'hooks/claude-hooks.json',
+    'hooks/lib.js',
+    'hooks/decomp.js',
+    'hooks/guard.js',
+    'hooks/prompt.js',
+    'hooks/session-start.js',
+    'hooks/subagent-start.js',
+    'scripts/install-all.js',
+  ]) {
+    assert.strictEqual(fs.existsSync(p(required)), true, `${required} must exist`);
+  }
+});
+
+test('core ruleset parity, line limits, required phrases, and forbidden terms', () => {
+  const skillRaw = readText('skills/propellerhead/SKILL.md');
+  const skillBody = skillRaw.replace(/^---[\s\S]*?---\s*/, '');
+  const agents = readText('AGENTS.md');
+
+  assert.ok(skillBody.trimEnd().split('\n').length <= 110, 'skill body after frontmatter must be <= 110 lines');
+  assert.ok(agents.trimEnd().split('\n').length <= 110, 'AGENTS.md must be <= 110 lines');
+  assert.strictEqual(skillBody.trim(), agents.trim(), 'skills/propellerhead/SKILL.md body after frontmatter and AGENTS.md must be identical');
+
+  const requiredPhrases = [
+    'Decomp Danny',
+    'Decomp Dani',
+    'Forward or Reverse?',
+    'Where Are the Seams & Flows?',
+    'Symptom vs. Root Mechanism:',
+    'Where Else Does This Pattern Lurk?',
+    'The Decomposition Ladder',
+    'Atomic:',
+    'Root-Proven:',
+    'Immunized:',
+    '.propellerhead.json',
+    '.rainmaker-inbox.jsonl',
+    '[PROPELLERHEAD-SPEC id=...]',
+  ];
+
+  for (const phrase of requiredPhrases) {
+    assert.ok(skillRaw.includes(phrase), `skills/propellerhead/SKILL.md missing: ${phrase}`);
+    assert.ok(agents.includes(phrase), `AGENTS.md missing: ${phrase}`);
+  }
+
+  const forbidden = [
+    'CLAUDE_PLUGIN_ROOT',
+    'hookSpecificOutput',
+  ];
+
+  for (const file of [
+    'skills/propellerhead/SKILL.md',
+    'AGENTS.md',
+    'skills/propellerhead-decomp/SKILL.md',
+    'skills/propellerhead-premortem/SKILL.md',
+    'skills/propellerhead-postmortem/SKILL.md',
+  ]) {
+    const content = readText(file);
+    for (const term of forbidden) {
+      assert.ok(!content.includes(term), `${file} must not contain "${term}"`);
+    }
+  }
+});
+
+test('branch skills, subagents, and copilot instructions content', () => {
+  const decomp = readText('skills/propellerhead-decomp/SKILL.md');
+  assert.match(decomp, /Dependency DAG of Atomic Slices/);
+  assert.match(decomp, /100% disjoint `files` arrays/);
+  assert.ok(decomp.includes('[PROPELLERHEAD-SPEC'));
+
+  const premortem = readText('skills/propellerhead-premortem/SKILL.md');
+  assert.match(premortem, /state-race/);
+  assert.match(premortem, /budget-truncation/);
+  assert.match(premortem, /symptom-mask/);
+
+  const postmortem = readText('skills/propellerhead-postmortem/SKILL.md');
+  assert.match(postmortem, /Post-Mortem Analysis/);
+  assert.match(postmortem, /symptomTrapRejected/);
+  assert.match(postmortem, /rootMechanism/);
+  assert.match(postmortem, /variantsFound/);
+
+  const gain = readText('skills/propellerhead-gain/SKILL.md');
+  assert.match(gain, /Variant Multiplier/);
+  assert.ok(gain.includes('node hooks/decomp.js --gain'));
+
+  const copilot = readText('.github/copilot-instructions.md');
+  assert.ok(copilot.includes('AGENTS.md'));
+  assert.ok(copilot.includes('propellerhead-decomp'));
+  assert.ok(copilot.includes('propellerhead-postmortem'));
+});
+
+test('shared description pitch across manifests, README, and zero real local paths in tracked files', () => {
+  assert.strictEqual(readJson('package.json').description, PITCH);
+  assert.strictEqual(readJson('.claude-plugin/plugin.json').description, PITCH);
+  const claudeMarketplace = readJson('.claude-plugin/marketplace.json');
+  assert.strictEqual(claudeMarketplace.description, PITCH);
+  assert.strictEqual(claudeMarketplace.plugins[0].description, PITCH);
+  assert.strictEqual(readJson('.codex-plugin/plugin.json').description, PITCH);
+  assert.strictEqual(readJson('.github/plugin/plugin.json').description, PITCH);
+  assert.strictEqual(readJson('plugin.json').description, PITCH);
+  assert.strictEqual(readJson('skills/plugin.json').description, PITCH);
+  assert.strictEqual(readJson('gemini-extension.json').description, PITCH);
+  assert.strictEqual(readJson('.grok-plugin/marketplace.json').plugins[0].description, PITCH);
+
+  const readme = readText('README.md');
+  for (const s of [
+    PITCH,
+    'claude plugin marketplace add openasocket/PropellerHead',
+    'claude plugin install propellerhead@propellerhead',
+    'codex plugin marketplace add openasocket/PropellerHead',
+    'codex plugin add propellerhead@propellerhead',
+    'copilot plugin marketplace add openasocket/PropellerHead',
+    'copilot plugin install propellerhead@propellerhead',
+    'grok plugin install openasocket/PropellerHead --trust',
+    'agy plugin install https://github.com/openasocket/PropellerHead',
+    'gemini extensions install https://github.com/openasocket/PropellerHead',
+    'scripts/install-all.js',
+    'AGENTS.md',
+  ]) {
+    assert.ok(readme.includes(s), `README.md missing: ${s}`);
+  }
+
+  let tracked = [];
+  try {
+    tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+      .split('\n')
+      .map((s) => s.trim())
+      .filter((f) => f && !/\.(jpg|png|gif|ico|webp)$/i.test(f));
+  } catch {
+    tracked = ['AGENTS.md', 'README.md', 'SPEC.md', 'CREW_PROTOCOL.md', 'package.json'];
+  }
+
+  const realLocalPathRe = /\/(?:Users|home)\/[A-Za-z0-9_-]+/;
+  for (const rel of tracked) {
+    if (!fs.existsSync(p(rel))) continue;
+    const text = readText(rel);
+    assert.ok(!realLocalPathRe.test(text), `${rel} must not contain a real local user home path`);
+    assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace directory names`);
+  }
+});
