@@ -1,6 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.png">
     <img src="assets/logo.png" width="220" alt="PropellerHead — Decomp Danny, the principal systems decomposer and post-mortem root-cause analyst">
   </picture>
 </p>
@@ -12,25 +13,35 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
+  <a href="https://github.com/openasocket/PropellerHead">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
+      <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/decomp-Atomic%20Disjoint--File%20DAG%20(0%20Merge%20Conflicts)-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="Atomic Disjoint-File DAG (0 Merge Conflicts)">
-  <img src="https://img.shields.io/badge/pre--mortem-P0%20Load%20%26%20Race%20Hazards%20Guarded-111714?style=flat-square&labelColor=0b0e0c&color=38bdf8" alt="P0 Load & Race Hazards Guarded">
-  <img src="https://img.shields.io/badge/post--mortem-Root--Proven%20Analysis%20(0%20Symptom%20Traps)-111714?style=flat-square&labelColor=0b0e0c&color=f59e0b" alt="Root-Proven Analysis (0 Symptom Traps)">
-  <img src="https://img.shields.io/badge/variants-Sibling%20Flow%20Scan%20%26%20Invariants-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="Sibling Flow Scan & Invariants">
-  <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20Local%20Telemetry-111714?style=flat-square&labelColor=0b0e0c&color=38bdf8" alt="VIBES Audit & Local Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20AGPL--3.0-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="v0.1.0 AGPL-3.0-only"></a>
+  <img src="https://img.shields.io/badge/decomp-Atomic%20Disjoint--File%20DAG%20(0%20Merge%20Conflicts)-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="Atomic Disjoint-File DAG (0 Merge Conflicts)">
+  <img src="https://img.shields.io/badge/pre--mortem-P0%20Load%20%26%20Race%20Hazards%20Guarded-0d1b2a?style=flat-square&labelColor=08111d&color=38bdf8" alt="P0 Load & Race Hazards Guarded">
+  <img src="https://img.shields.io/badge/post--mortem-Root--Proven%20Analysis%20(0%20Symptom%20Traps)-0d1b2a?style=flat-square&labelColor=08111d&color=f59e0b" alt="Root-Proven Analysis (0 Symptom Traps)">
+  <img src="https://img.shields.io/badge/variants-Sibling%20Flow%20Scan%20%26%20Invariants-0d1b2a?style=flat-square&labelColor=08111d&color=2563eb" alt="Sibling Flow Scan & Invariants">
+  <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20Local%20Telemetry-0d1b2a?style=flat-square&labelColor=08111d&color=38bdf8" alt="VIBES Audit & Local Telemetry"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20AGPL--3.0-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.1.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
-  <img src="assets/hero.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.png">
+    <img src="assets/hero.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
+  </picture>
 </p>
 
 <p align="center">
   <strong>Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.</strong><br>
-  <sub>The Systems Architecture, Forward Decomposition, Pre-Mortem Modeling &amp; Post-Mortem Root-Cause Analysis engine in the <a href="CREW_PROTOCOL.md">5-Character Crew Universe</a> (<code>RainMaker</code> · <code>PropellerHead</code> · <code>NeckBeard</code> · <code>Hipster</code> · <code>EdgeLord</code>).</sub>
+  <sub>The Systems Architecture, Forward Decomposition, Pre-Mortem Modeling &amp; Post-Mortem Root-Cause Analysis engine in the <a href="CREW_PROTOCOL.md">5-Character Crew Universe</a> (<code>RainMaker</code> · <code>PropellerHead</code> · <code>NeckBeard</code> · <code>Hipster</code> · <code>EdgeLord</code>). Adaptive <strong>Drafting Vellum Light</strong> &amp; <strong>CAD Engineering Dark</strong> themes.</sub>
 </p>
 
 ---
@@ -47,14 +58,38 @@
   <tbody>
     <tr>
       <td align="center">
-        <img src="assets/logo.png" width="180" alt="Decomp Danny — Backwards Snapback Propeller Cap"><br><br>
-        <img src="assets/badge.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny"><br><br>
-        <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/logo.png">
+          <img src="assets/logo.png" width="180" alt="Decomp Danny — Backwards Snapback Propeller Cap">
+        </picture><br><br>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
+          <img src="assets/badge.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny">
+        </picture><br><br>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
+          <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+        </picture>
       </td>
       <td align="center">
-        <img src="assets/logo-dani.png" width="180" alt="Decomp Dani — Tilted Newsboy Propeller Hat"><br><br>
-        <img src="assets/badge-dani.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani"><br><br>
-        <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dani-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/logo-dani.png">
+          <img src="assets/logo-dani.png" width="180" alt="Decomp Dani — Tilted Newsboy Propeller Hat">
+        </picture><br><br>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dani-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/badge-dani-light.png">
+          <img src="assets/badge-dani.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani">
+        </picture><br><br>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
+          <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+        </picture>
       </td>
     </tr>
   </tbody>
@@ -379,14 +414,30 @@ Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) run four ze
 ## The PropellerHead Badge & Seal of Survival
 
 <p align="center">
-  <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed"><br>
-  <img src="assets/badge-dani.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
+    <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+  </picture><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dani-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/badge-dani-light.png">
+    <img src="assets/badge-dani.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+  </picture>
 </p>
 
 <p align="center">
-  <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
+    <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+  </picture>
   &nbsp;&nbsp;
-  <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
+    <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+  </picture>
 </p>
 
 > [!IMPORTANT]
@@ -448,5 +499,11 @@ Zero external dependencies. Node 18 or later (`11/11` unit and 8-harness portabi
 ---
 
 <p align="center">
-  <a href="https://github.com/openasocket/PropellerHead"><img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed"></a>
+  <a href="https://github.com/openasocket/PropellerHead">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
+      <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+    </picture>
+  </a>
 </p>
