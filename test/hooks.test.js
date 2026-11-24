@@ -6,11 +6,13 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { check, findSecret, findVibesTamper } = require('../hooks/guard');
+const { check, findSecret, findVibesTamper, CREW_STORE_PATTERN } = require('../hooks/guard');
 const { parseCommand } = require('../hooks/prompt');
-const { detectCrewEnsemble, formatEnsembleRules } = require('../hooks/lib');
+const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, detectCrewEnsemble, formatEnsembleRules } = require('../hooks/lib');
 const {
   ALLOWED_FAILURE_CLASSES,
+  ALLOWED_OWNERS,
+  CREW_PEER_FILES,
   validateDagSlices,
   sanitizeDagSlices,
   sanitizeCausalChains,
@@ -533,8 +535,11 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
     HOME: fakeHome,
     USERPROFILE: fakeHome,
     CLAUDE_CONFIG_DIR: claudeDir,
+    CODEX_HOME: path.join(fakeHome, '.codex'),
+    COPILOT_HOME: path.join(fakeHome, '.copilot'),
     PROPELLERHEAD_STATE_DIR: stateDir,
     XDG_CONFIG_HOME: tmpState(),
+    CREW_SOLO_PERSONA: '',
   };
 
   // 1. Singleton mode when CREW_SOLO_PERSONA=propellerhead (even when .neckbeard.json exists in cwd)
@@ -545,10 +550,10 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
 
   const soloStart = run('session-start.js', { session_id: 'ENS-SOLO', source: 'startup', cwd: dir }, { ...baseEnv, CREW_SOLO_PERSONA: 'propellerhead' }).hookSpecificOutput.additionalContext;
   assert.ok(soloStart.includes('End every reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.'));
-  assert.ok(!soloStart.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(!soloStart.includes('[Crew Universe Ensemble Active:'));
   assert.ok(soloStart.includes('Crew Peers [active]'));
 
-  // 2. Ensemble Leader mode: propellerhead + neckbeard installed (without rainmaker) -> propellerhead leads
+  // 2. Ensemble Leader mode: propellerhead + neckbeard installed (without headhoncho/rainmaker) -> propellerhead leads
   const leadInfo = detectCrewEnsemble('propellerhead', dir, baseEnv);
   assert.strictEqual(leadInfo.isEnsemble, true);
   assert.strictEqual(leadInfo.isEnsembleLeader, true);
@@ -556,7 +561,10 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
   assert.deepStrictEqual(leadInfo.installedPeers, ['propellerhead', 'neckbeard']);
 
   const leadStart = run('session-start.js', { session_id: 'ENS-LEAD', source: 'startup', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
-  assert.ok(leadStart.includes('[5-Character Crew Ensemble Active: propellerhead -> neckbeard]'));
+  assert.ok(leadStart.includes('[Crew Universe Ensemble Active: propellerhead -> neckbeard]'));
+  assert.ok(leadStart.includes('Governance: HeadHoncho'));
+  assert.ok(leadStart.includes('Ship & Run: InfraSmith, UserChamp, RedLine'));
+  assert.ok(leadStart.includes('Growth: StoryTeller, CloutChaser, MeasureUp, DealMaker'));
   assert.ok(leadStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.'));
   assert.ok(!leadStart.includes('End every reply with the causal chain or DAG'));
   assert.ok(leadStart.includes('Crew Peers [active]'));
@@ -578,12 +586,177 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
   assert.strictEqual(followerInfo.leaderId, 'rainmaker');
 
   const followerStart = run('session-start.js', { session_id: 'ENS-FOLLOW', source: 'startup', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
-  assert.ok(!followerStart.includes('[5-Character Crew Ensemble Active:'));
+  assert.ok(!followerStart.includes('[Crew Universe Ensemble Active:'));
   assert.ok(followerStart.includes('When acting as the lead specialist for this domain'));
   assert.ok(!followerStart.includes('Crew Peers [active]'), 'non-leader must not emit duplicate Crew Peers summary');
 
   const rawSample = 'Some rule.\nEnd every reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.';
   assert.strictEqual(formatEnsembleRules(rawSample, soloInfo), rawSample);
+});
+
+test('13-persona canonical roster, HeadHoncho leader election ahead of RainMaker, and 8-persona coexistence', () => {
+  const CANONICAL_13 = [
+    'headhoncho',
+    'rainmaker',
+    'propellerhead',
+    'neckbeard',
+    'hipster',
+    'edgelord',
+    'infrasmith',
+    'storyteller',
+    'cloutchaser',
+    'userchamp',
+    'redline',
+    'measureup',
+    'dealmaker',
+  ];
+
+  // 1. Canonical 13-persona order and all 13 store filenames match Crew/docs/11 §4.1
+  assert.deepStrictEqual(CREW_PIPELINE_ORDER, CANONICAL_13);
+  for (const id of CANONICAL_13) {
+    assert.strictEqual(CREW_STORE_FILES[id], `.${id}.json`);
+  }
+  assert.strictEqual(Object.keys(CREW_STORE_FILES).length, 13);
+
+  // 2. HeadHoncho elects as leader ahead of RainMaker & PropellerHead (zero split-brain across perspectives)
+  const homeA = tmpState();
+  const cwdA = tmpState();
+  const claudeA = path.join(homeA, '.claude');
+  fs.mkdirSync(path.join(claudeA, 'plugins', 'cache', 'headhoncho'), { recursive: true });
+  fs.writeFileSync(path.join(cwdA, '.rainmaker.json'), JSON.stringify({ shared: true, activeOutcome: 'Cut scope' }));
+  fs.writeFileSync(path.join(cwdA, '.propellerhead.json'), JSON.stringify({ shared: true, activeInvariant: 'Disjoint slices' }));
+  const envA = {
+    HOME: homeA,
+    USERPROFILE: homeA,
+    CLAUDE_CONFIG_DIR: claudeA,
+    CODEX_HOME: path.join(homeA, '.codex'),
+    COPILOT_HOME: path.join(homeA, '.copilot'),
+    PROPELLERHEAD_STATE_DIR: tmpState(),
+    XDG_CONFIG_HOME: tmpState(),
+    CREW_SOLO_PERSONA: '',
+  };
+
+  const hhView = detectCrewEnsemble('headhoncho', cwdA, envA);
+  const rmView = detectCrewEnsemble('rainmaker', cwdA, envA);
+  const phView = detectCrewEnsemble('propellerhead', cwdA, envA);
+  for (const view of [hhView, rmView, phView]) {
+    assert.strictEqual(view.isEnsemble, true);
+    assert.strictEqual(view.leaderId, 'headhoncho');
+    assert.deepStrictEqual(view.installedPeers, ['headhoncho', 'rainmaker', 'propellerhead']);
+  }
+  assert.strictEqual(hhView.isEnsembleLeader, true);
+  assert.strictEqual(rmView.isEnsembleLeader, false);
+  assert.strictEqual(phView.isEnsembleLeader, false);
+
+  const startA = run('session-start.js', { session_id: 'HH-LEAD', source: 'startup', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  assert.ok(!startA.includes('[Crew Universe Ensemble Active:'), 'PropellerHead must suppress leader banner when HeadHoncho leads');
+  assert.ok(!startA.includes('Crew Peers [active]'), 'PropellerHead must suppress duplicate Crew Peers summary when HeadHoncho leads');
+  assert.ok(startA.includes('When acting as the lead specialist for this domain'));
+
+  const subA = run('subagent-start.js', { session_id: 'HH-LEAD', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  assert.ok(!subA.includes('[Crew Universe Ensemble Active:'));
+  assert.ok(!subA.includes('Crew Peers [active]'));
+
+  // 3. Coexistence with all 8 new personas across all 8 harnesses + explicit Claude disable honored
+  const homeB = tmpState();
+  const cwdB = tmpState();
+  fs.mkdirSync(path.join(homeB, '.copilot', 'installed-plugins', 'infrasmith@infrasmith'), { recursive: true });
+  fs.mkdirSync(path.join(homeB, '.codex', 'plugins', 'storyteller'), { recursive: true });
+  fs.mkdirSync(path.join(homeB, '.grok', 'installed-plugins'), { recursive: true });
+  fs.writeFileSync(path.join(homeB, '.grok', 'installed-plugins', 'cloutchaser-local'), '');
+  fs.mkdirSync(path.join(homeB, '.gemini', 'config', 'plugins', 'userchamp'), { recursive: true });
+  fs.mkdirSync(path.join(homeB, '.pi', 'agent', 'extensions'), { recursive: true });
+  fs.writeFileSync(path.join(homeB, '.pi', 'agent', 'extensions', 'redline.js'), '');
+  fs.mkdirSync(path.join(homeB, '.config', 'opencode', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(homeB, '.config', 'opencode', 'plugins', 'measureup.mjs'), '');
+  fs.writeFileSync(path.join(cwdB, '.dealmaker.json'), JSON.stringify({ pipelineStatus: 'Q4-ready' }));
+  // Explicitly disabled headhoncho in Claude settings must NOT steal leadership
+  fs.mkdirSync(path.join(homeB, '.claude', 'plugins', 'marketplaces', 'headhoncho'), { recursive: true });
+  fs.writeFileSync(path.join(homeB, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'headhoncho@headhoncho': false } }));
+
+  const envB = {
+    HOME: homeB,
+    USERPROFILE: homeB,
+    CLAUDE_CONFIG_DIR: path.join(homeB, '.claude'),
+    CODEX_HOME: path.join(homeB, '.codex'),
+    COPILOT_HOME: path.join(homeB, '.copilot'),
+    PROPELLERHEAD_STATE_DIR: tmpState(),
+    XDG_CONFIG_HOME: tmpState(),
+    CREW_SOLO_PERSONA: '',
+  };
+
+  const infoB = detectCrewEnsemble('propellerhead', cwdB, envB);
+  assert.strictEqual(infoB.isEnsemble, true);
+  assert.strictEqual(infoB.leaderId, 'propellerhead');
+  assert.strictEqual(infoB.isEnsembleLeader, true);
+  assert.deepStrictEqual(infoB.installedPeers, [
+    'propellerhead',
+    'infrasmith',
+    'storyteller',
+    'cloutchaser',
+    'userchamp',
+    'redline',
+    'measureup',
+    'dealmaker',
+  ]);
+
+  const startB = run('session-start.js', { session_id: 'EXP-8', source: 'startup', cwd: cwdB }, envB).hookSpecificOutput.additionalContext;
+  assert.ok(startB.includes('[Crew Universe Ensemble Active: propellerhead -> infrasmith -> storyteller -> cloutchaser -> userchamp -> redline -> measureup -> dealmaker]'));
+
+  // 4. Sibling store awareness across guard.js and decomp.js for all 13 personas
+  assert.deepStrictEqual(Object.keys(CREW_PEER_FILES), CANONICAL_13.filter((id) => id !== 'propellerhead'));
+  for (const id of CANONICAL_13) {
+    assert.ok(ALLOWED_OWNERS.has(id), `ALLOWED_OWNERS must include ${id}`);
+    const storeFile = `.${id}.json`;
+    assert.ok(CREW_STORE_PATTERN.test(storeFile), `CREW_STORE_PATTERN must match ${storeFile}`);
+    const blockedWrite = check('Write', { file_path: storeFile, content: JSON.stringify({ note: 'https://internal.corp/secret' }) }, 'full');
+    assert.match(blockedWrite, /blocked this Write/, `guard must block uncensored Write to ${storeFile}`);
+    const blockedEdit = check('Edit', { file_path: storeFile, new_string: '"url": "https://internal.corp/secret"' }, 'full');
+    assert.match(blockedEdit, /blocked this Edit/, `guard must block uncensored Edit to ${storeFile}`);
+    assert.strictEqual(check('Write', { file_path: storeFile, content: JSON.stringify({ shared: true }) }, 'full'), null);
+    assert.strictEqual(check('Edit', { file_path: storeFile, new_string: '"status": "ok"' }, 'full'), null);
+  }
+
+  // Forward DAG slices preserve all 13 persona owners
+  const slices13 = sanitizeDagSlices(
+    CANONICAL_13.map((id, idx) => ({
+      sliceId: `SLICE-${idx + 1}`,
+      owner: id,
+      files: [`mod/${id}.js`],
+      dependsOn: [],
+      contract: `Deliver ${id} slice`,
+    }))
+  );
+  assert.deepStrictEqual(slices13.map((s) => s.owner), CANONICAL_13);
+
+  // formatCrewContext renders all 12 sibling stores cleanly (including EdgeLord openFaults precedence)
+  const dir12 = tmpState();
+  fs.writeFileSync(path.join(dir12, '.headhoncho.json'), JSON.stringify({ mode: 'acting-ceo', decisions: [{ id: 'HH-01' }] }));
+  fs.writeFileSync(path.join(dir12, '.rainmaker.json'), JSON.stringify({ activeOutcome: 'Align 13-persona roster' }));
+  fs.writeFileSync(path.join(dir12, '.neckbeard.json'), JSON.stringify({ load: '1k rps' }));
+  fs.writeFileSync(path.join(dir12, '.hipster.json'), JSON.stringify({ glassStatus: 'verified-live-dom' }));
+  fs.writeFileSync(path.join(dir12, '.edgelord.json'), JSON.stringify({ openFaults: 2, openBreaches: 0 }));
+  fs.writeFileSync(path.join(dir12, '.infrasmith.json'), JSON.stringify({ rollbackReady: true }));
+  fs.writeFileSync(path.join(dir12, '.storyteller.json'), JSON.stringify({ activeCampaign: 'v0.2-launch' }));
+  fs.writeFileSync(path.join(dir12, '.cloutchaser.json'), JSON.stringify({ safeToPublish: true }));
+  fs.writeFileSync(path.join(dir12, '.userchamp.json'), JSON.stringify({ reproVerified: true }));
+  fs.writeFileSync(path.join(dir12, '.redline.json'), JSON.stringify({ policyStatus: 'PASS' }));
+  fs.writeFileSync(path.join(dir12, '.measureup.json'), JSON.stringify({ marginStatus: 'GREEN' }));
+  fs.writeFileSync(path.join(dir12, '.dealmaker.json'), JSON.stringify({ pipelineStatus: 'Q4-ready' }));
+
+  const ctx12 = formatCrewContext(dir12);
+  assert.match(ctx12, /HeadHoncho\(Mike\): mode=acting-ceo \(1 decisions\)/);
+  assert.match(ctx12, /RainMaker\(Val\): Align 13-persona roster/);
+  assert.match(ctx12, /NeckBeard\(Larry\): 1k rps/);
+  assert.match(ctx12, /Hipster\(Sammy\): verified-live-dom/);
+  assert.match(ctx12, /EdgeLord\(Ronnie\): 2 open breach\(es\)/);
+  assert.match(ctx12, /InfraSmith\(Zack\): rollback=OK/);
+  assert.match(ctx12, /StoryTeller\(Nate\): v0\.2-launch/);
+  assert.match(ctx12, /CloutChaser\(Vic\): publish=OK/);
+  assert.match(ctx12, /UserChamp\(Ray\): repro=YES/);
+  assert.match(ctx12, /RedLine\(Jules\): policy=PASS/);
+  assert.match(ctx12, /MeasureUp\(Dave\): margin=GREEN/);
+  assert.match(ctx12, /DealMaker\(Quinn\): Q4-ready/);
 });
 
 test('multi-harness installer coexistence writes Claude, Codex, and Grok multi-plugin configs', () => {

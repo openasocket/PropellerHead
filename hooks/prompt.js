@@ -5,7 +5,7 @@
 //   - "/propellerhead slice [value]" views or saves the active forward DAG slice summary in .propellerhead.json.
 //   - "/propellerhead invariant [value]" views or locks a structural invariant in .propellerhead.json.
 //   - "/propellerhead share [on|off]" toggles git sharing of .propellerhead.json (default: shared in repo root).
-//   - "/propellerhead crew" shows 5-Character Crew status and topology seam flows.
+//   - "/propellerhead crew" shows 13-Persona Crew Universe status and topology seam flows.
 //   - "/propellerhead gain" shows local decomposition & forensics telemetry.
 
 const {
@@ -128,8 +128,8 @@ function handleSubcommand(cmd, cwd, env = process.env) {
   }
 
   if (cmd.action === 'crew') {
-    const crewSummary = formatCrewContext(cwd) || 'No sibling Crew stores (.rainmaker.json, .neckbeard.json, .hipster.json, .edgelord.json) initialized in this workspace yet.';
-    return `PROPELLERHEAD (Decomp Danny / Decomp Dani) 5-Character Crew Status:\n${crewSummary}\n\n${formatProjectContext(cwd, env)}`;
+    const crewSummary = formatCrewContext(cwd) || 'No sibling Crew Universe stores (.headhoncho.json, .rainmaker.json, .neckbeard.json, .hipster.json, .edgelord.json, etc.) initialized in this workspace yet.';
+    return `PROPELLERHEAD (Decomp Danny / Decomp Dani) Crew Universe Status:\n${crewSummary}\n\n${formatProjectContext(cwd, env)}`;
   }
 
   if (cmd.action === 'gain') {
