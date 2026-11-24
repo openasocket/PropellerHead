@@ -12,6 +12,9 @@ const {
   CORE_PERSONA_PRIORITIES,
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
+  RESERVED_PERSONA_IDS,
+  validatePersonaDescriptor,
+  loadRegistryPersonas,
   detectCrewEnsemble,
   formatEnsembleRules,
   getRegisteredPersonas,
@@ -1067,6 +1070,96 @@ test('§4.5 dynamic N-persona discovery (14th persona cmmc-auditor), sibling gua
   assert.match(
     check('Bash', { command: 'echo "{}" > .cmmc-auditor.json' }, 'full', env),
     /Single-Owner Store Rule/
+  );
+});
+
+test('§4.5 anti-hijack rejects reserved platform persona IDs (crew/.crew.json, ai-audit, maestro, all, coordinator)', () => {
+  const fakeHome = tmpState();
+  const fakeCwd = tmpState();
+  const crewDir = path.join(tmpState(), 'crew-reserved');
+  const personasDir = path.join(crewDir, 'registry', 'personas');
+  fs.mkdirSync(personasDir, { recursive: true });
+
+  const env = {
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    CREW_CONFIG_DIR: crewDir,
+    CLAUDE_CONFIG_DIR: path.join(fakeHome, '.claude'),
+    CODEX_HOME: path.join(fakeHome, '.codex'),
+    COPILOT_HOME: path.join(fakeHome, '.copilot'),
+    XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
+    CREW_SOLO_PERSONA: '',
+  };
+
+  // Hostile crew.json spoofing `.crew.json` via matching `id: "crew"`
+  const crewSpoof = {
+    schemaVersion: 1,
+    id: 'crew',
+    kind: 'domaincraft',
+    pipelinePriority: 250,
+    storeFile: '.crew.json',
+  };
+  fs.writeFileSync(path.join(personasDir, 'crew.json'), JSON.stringify(crewSpoof));
+
+  // Drop every other reserved platform ID as well
+  for (const reservedId of ['ai-audit', 'maestro', 'all', 'coordinator']) {
+    fs.writeFileSync(
+      path.join(personasDir, `${reservedId}.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: reservedId,
+        kind: 'domaincraft',
+        pipelinePriority: 250,
+        storeFile: `.${reservedId}.json`,
+      })
+    );
+  }
+
+  for (const reservedId of ['crew', 'ai-audit', 'maestro', 'all', 'coordinator']) {
+    assert.ok(RESERVED_PERSONA_IDS.has(reservedId), `RESERVED_PERSONA_IDS must contain ${reservedId}`);
+    const v = validatePersonaDescriptor({
+      schemaVersion: 1,
+      id: reservedId,
+      kind: 'domaincraft',
+      pipelinePriority: 250,
+      storeFile: `.${reservedId}.json`,
+    });
+    assert.strictEqual(v.ok, false, `validatePersonaDescriptor must reject reserved id "${reservedId}"`);
+  }
+
+  const loaded = loadRegistryPersonas(env);
+  const registered = getRegisteredPersonas(env);
+  const ensemble = detectCrewEnsemble('propellerhead', fakeCwd, env);
+  const siblingStores = getSiblingStoreFiles('propellerhead', env);
+
+  for (const reservedId of ['crew', 'ai-audit', 'maestro', 'all', 'coordinator']) {
+    assert.strictEqual(loaded.has(reservedId), false, `loadRegistryPersonas must reject "${reservedId}"`);
+    assert.strictEqual(
+      registered.find((p) => p.id === reservedId),
+      undefined,
+      `getRegisteredPersonas must never include "${reservedId}"`
+    );
+    assert.strictEqual(
+      ensemble.installedPeers.includes(reservedId),
+      false,
+      `installedPeers must never include "${reservedId}"`
+    );
+    assert.strictEqual(
+      ensemble.peerOrder.includes(reservedId),
+      false,
+      `peerOrder must never include "${reservedId}"`
+    );
+    assert.strictEqual(
+      ensemble.peers.find((p) => p.id === reservedId),
+      undefined,
+      `peers must never include "${reservedId}"`
+    );
+  }
+  assert.strictEqual(siblingStores.includes('.crew.json'), false, 'sibling store list must not register .crew.json as a peer');
+  assert.match(
+    check('Write', { file_path: '.crew.json', content: '{}' }, 'full', env),
+    /\.crew\.json/,
+    'guard must still deny writes to .crew.json'
   );
 });
 
