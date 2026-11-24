@@ -11,8 +11,8 @@
 //        * Reject oversized files (> 32768 bytes)
 //        * Reject secrets, URLs, IPs, emails, or absolute local paths inside descriptors
 //        * Reject invalid JSON or non-object roots
-//        * Reject invalid `id` (!/^[a-z][a-z0-9-]{1,47}$/)
-//        * Reject any `storeFile !== "." + id + ".json"` (forbids .crew.json / .ai-audit spoofing)
+//        * Reject invalid `id` (!/^[a-z][a-z0-9-]{1,47}$/) or reserved platform IDs (`crew`, `ai-audit`, `maestro`, `all`, `coordinator`)
+//        * Reject any `storeFile !== "." + id + ".json"` or `storeFile === ".crew.json"` (forbids .crew.json / .ai-audit spoofing)
 //        * Clamp any non-core/unsigned descriptor (`kind !== "universal"` or `id` outside official
 //          13 core IDs) whose `pipelinePriority < 200` to `200`
 //        * Never allow a core ID descriptor to lower its priority below its official core band
@@ -63,6 +63,7 @@ const CREW_STORE_FILES = Object.freeze(
 );
 
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
+const RESERVED_PERSONA_IDS = new Set(['crew', 'ai-audit', 'maestro', 'all', 'coordinator']);
 const MAX_PERSONA_DESCRIPTOR_BYTES = 32768;
 const MIN_NONCORE_PRIORITY = 200;
 
@@ -143,12 +144,19 @@ function validatePersonaDescriptor(parsed, rawText = '') {
   if (!PERSONA_ID_RE.test(id)) {
     return { ok: false, reason: `invalid persona id "${id}"` };
   }
+  if (RESERVED_PERSONA_IDS.has(id)) {
+    return { ok: false, reason: `reserved persona id "${id}" is forbidden` };
+  }
 
   const expectedStoreFile = `.${id}.json`;
-  if (typeof parsed.storeFile !== 'string' || parsed.storeFile !== expectedStoreFile) {
+  if (
+    typeof parsed.storeFile !== 'string' ||
+    parsed.storeFile !== expectedStoreFile ||
+    parsed.storeFile === '.crew.json'
+  ) {
     return {
       ok: false,
-      reason: `storeFile "${String(parsed.storeFile || '')}" must strictly equal "${expectedStoreFile}"`,
+      reason: `storeFile "${String(parsed.storeFile || '')}" must strictly equal "${expectedStoreFile}" and must not be ".crew.json"`,
     };
   }
 
@@ -525,6 +533,7 @@ module.exports = {
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
   PERSONA_ID_RE,
+  RESERVED_PERSONA_IDS,
   MAX_PERSONA_DESCRIPTOR_BYTES,
   MIN_NONCORE_PRIORITY,
   getHomeDir,
