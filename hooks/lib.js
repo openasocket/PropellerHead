@@ -1,5 +1,6 @@
 'use strict';
-// Shared by every propellerhead hook: levels, persona (danny|dani), per-session state, guard telemetry counters, hook I/O.
+// Shared by every propellerhead hook: levels, persona (danny|dani), per-session state,
+// unified $CREW_CONFIG_DIR helper, token budgeting, guard telemetry counters, hook I/O.
 // Zero dependencies, no network, writes only its own state files.
 
 const fs = require('fs');
@@ -7,9 +8,14 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const {
+  CORE_PERSONA_PRIORITIES,
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
   getHomeDir,
+  resolveCrewConfigDir,
+  loadRegistryPersonas,
+  getRegisteredPersonas,
+  getSiblingStoreFiles,
   detectCrewEnsemble,
   formatEnsembleRules,
 } = require('./ensemble');
@@ -37,15 +43,44 @@ function personaLabel(persona) {
 }
 
 function configBase(env = process.env) {
-  return env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  const safeEnv = env || process.env;
+  return safeEnv.XDG_CONFIG_HOME || path.join(getHomeDir(safeEnv), '.config');
+}
+
+function crewConfigDir(env = process.env) {
+  return resolveCrewConfigDir(env);
 }
 
 function claudeDir(env = process.env) {
-  return env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const safeEnv = env || process.env;
+  return safeEnv.CLAUDE_CONFIG_DIR || path.join(getHomeDir(safeEnv), '.claude');
 }
 
 function telemetryDir(env = process.env) {
   return path.join(configBase(env), 'propellerhead', 'telemetry');
+}
+
+function atomicWriteFile(filePath, content, mode = 0o600) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
+  fs.renameSync(tmp, filePath);
+}
+
+function estimateTokens(text) {
+  const str = String(text || '');
+  if (!str) return 0;
+  return Math.ceil(Buffer.byteLength(str, 'utf8') / 4);
+}
+
+function truncateToTokenBudget(text, maxTokens = 800) {
+  const str = String(text || '');
+  const limit = Math.max(1, Number(maxTokens) || 800);
+  const maxChars = limit * 4;
+  if (str.length <= maxChars) return str;
+  const cut = str.slice(0, Math.max(0, maxChars - 3)).trimEnd();
+  return cut + '...';
 }
 
 // PROPELLERHEAD_LEVEL beats the config file; anything unreadable falls back to full.
@@ -98,10 +133,7 @@ function readLevel(sessionId, env = process.env) {
 function writeLevel(sessionId, level, env = process.env) {
   const file = statePath(sessionId, env);
   if (file) {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, level, { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    atomicWriteFile(file, level, 0o600);
   }
   try {
     const dir = stateDir(env);
@@ -185,7 +217,7 @@ function rules(level, persona = DEFAULT_PERSONA) {
     body = 'Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.';
   }
   const label = personaLabel(persona);
-  return `PROPELLERHEAD MODE ACTIVE (${label}), level: ${level}. Switch with /propellerhead, /danny, /decomp, $propellerhead, or @propellerhead, then lite, full, paranoid, or off.\n\n${body.trim()}`;
+  return `PROPELLERHEAD MODE ACTIVE (${label}), level: ${level}. Switch: /propellerhead|/danny|/decomp lite|full|paranoid|off.\n\n${body.trim()}`;
 }
 
 module.exports = {
@@ -203,17 +235,26 @@ module.exports = {
   readLevel,
   writeLevel,
   configBase,
+  crewConfigDir,
+  resolveCrewConfigDir,
   claudeDir,
   telemetryDir,
+  atomicWriteFile,
+  estimateTokens,
+  truncateToTokenBudget,
   recordGuardBlock,
   readGuardStats,
   readInput,
   emitContext,
   emitDeny,
   rules,
+  CORE_PERSONA_PRIORITIES,
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
   getHomeDir,
+  loadRegistryPersonas,
+  getRegisteredPersonas,
+  getSiblingStoreFiles,
   detectCrewEnsemble,
   formatEnsembleRules,
 };

@@ -5,8 +5,9 @@
 //   - "/propellerhead slice [value]" views or saves the active forward DAG slice summary in .propellerhead.json.
 //   - "/propellerhead invariant [value]" views or locks a structural invariant in .propellerhead.json.
 //   - "/propellerhead share [on|off]" toggles git sharing of .propellerhead.json (default: shared in repo root).
-//   - "/propellerhead crew" shows 13-Persona Crew Universe status and topology seam flows.
+//   - "/propellerhead crew" shows Crew Universe status and topology seam flows.
 //   - "/propellerhead gain" shows local decomposition & forensics telemetry.
+//   - "/propellerhead memory [inspect|pin|unpin|edit|forget|reset ...]" & "/propellerhead-memory ..." operate the unified $CREW_CONFIG_DIR 3-Tier Memory Inspector.
 
 const {
   readInput,
@@ -25,15 +26,18 @@ const {
   formatCrewContext,
   formatGainReport,
 } = require('./decomp');
+const { runMemoryInspectorCommand } = require('./memory');
 
 function parseCommand(prompt) {
   const raw = String(prompt || '').trim();
   const p = raw.toLowerCase();
   if (/^(stop propellerhead|propellerhead off|stop danny|stop decomp)\b/.test(p)) return 'off';
   // Let dedicated skill slash commands (/propellerhead-decomp, /propellerhead-premortem, /propellerhead-postmortem, /propellerhead-ir) pass through to skill handlers,
-  // while intercepting /propellerhead-gain for quick telemetry report if invoked directly.
+  // while intercepting /propellerhead-gain and /propellerhead-memory for quick local execution.
   if (/^[/@$](?:propellerhead|danny|dani|decomp)-(?:decomp|premortem|postmortem|ir)(?:\s|$)/i.test(raw)) return null;
   if (/^[/@$](?:propellerhead|danny|dani|decomp)-gain(?:\s|$)/i.test(raw)) return { action: 'gain' };
+  const memSlash = raw.match(/^[/@$](?:propellerhead|danny|dani|decomp)-memory(?:\s+([\s\S]+))?$/i);
+  if (memSlash) return { action: 'memory', value: (memSlash[1] || 'inspect').trim() };
 
   const m = raw.match(/^[/@$](?:propellerhead(?::propellerhead)?|danny|dani|decomp)(?:\s+([\s\S]+))?$/i);
   if (!m) return null;
@@ -53,6 +57,7 @@ function parseCommand(prompt) {
     if (sub === 'share') return { action: 'share', value: '' };
     if (sub === 'crew') return { action: 'crew' };
     if (sub === 'gain' || sub === 'stats') return { action: 'gain' };
+    if (sub === 'memory') return { action: 'memory', value: 'inspect' };
     return 'unknown';
   }
 
@@ -72,6 +77,7 @@ function parseCommand(prompt) {
   }
   if (sub === 'crew') return { action: 'crew' };
   if (sub === 'gain' || sub === 'stats') return { action: 'gain' };
+  if (sub === 'memory') return { action: 'memory', value: rest.slice(6).trim() || 'inspect' };
   return 'unknown';
 }
 
@@ -128,12 +134,17 @@ function handleSubcommand(cmd, cwd, env = process.env) {
   }
 
   if (cmd.action === 'crew') {
-    const crewSummary = formatCrewContext(cwd) || 'No sibling Crew Universe stores (.headhoncho.json, .rainmaker.json, .neckbeard.json, .hipster.json, .edgelord.json, etc.) initialized in this workspace yet.';
+    const crewSummary = formatCrewContext(cwd, env) || 'No sibling Crew Universe stores (.headhoncho.json, .rainmaker.json, .neckbeard.json, .hipster.json, .edgelord.json, etc.) initialized in this workspace yet.';
     return `PROPELLERHEAD (Decomp Danny / Decomp Dani) Crew Universe Status:\n${crewSummary}\n\n${formatProjectContext(cwd, env)}`;
   }
 
   if (cmd.action === 'gain') {
     return `${formatGainReport(cwd, env)}\n\nPresent this PropellerHead decomposition & forensics summary clearly to the user.`;
+  }
+
+  if (cmd.action === 'memory') {
+    const result = runMemoryInspectorCommand(cmd.value || 'inspect', cwd, env);
+    return `${result}\n\nPresent this PropellerHead 3-Tier Memory Inspector result clearly to the user.`;
   }
 
   return '';
@@ -155,7 +166,7 @@ async function main() {
   }
 
   if (cmd === 'unknown') {
-    emitContext('UserPromptSubmit', `PROPELLERHEAD: unknown command or level. Use lite, full, paranoid, off, persona danny|dani, slice <val>, invariant <rule>, share on|off, crew, or gain. Level stays ${current}.`);
+    emitContext('UserPromptSubmit', `PROPELLERHEAD: unknown command or level. Use lite, full, paranoid, off, persona danny|dani, slice <val>, invariant <rule>, share on|off, crew, gain, or memory <verb>. Level stays ${current}.`);
     return;
   }
   const next = cmd === 'on' ? (current === 'off' ? 'full' : current) : cmd;

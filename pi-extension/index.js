@@ -1,6 +1,7 @@
 // PropellerHead native extension for Pi and Oh My Pi (omp).
 // Renders live TUI status indicator, registers /propellerhead (/danny, /decomp) commands,
-// and injects active PropellerHead gates, .propellerhead.json DAG slices & invariants, and VIBES TRACE telemetry.
+// and injects active PropellerHead gates, .propellerhead.json DAG slices & invariants,
+// VIBES TRACE telemetry, and compact $CREW_CONFIG_DIR 3-Tier Memory digest.
 
 import { createRequire } from 'node:module';
 
@@ -25,6 +26,11 @@ const {
   formatVibesIncidentContext,
   formatGainReport,
 } = require('../hooks/decomp.js');
+const {
+  DIGEST_TOKEN_BUDGET,
+  formatCompactMemoryDigest,
+  runMemoryInspectorCommand,
+} = require('../hooks/memory.js');
 
 export function parsePropellerheadCommand(rawInput, currentLevel = DEFAULT_LEVEL) {
   const trimmed = String(rawInput || '').trim();
@@ -38,6 +44,7 @@ export function parsePropellerheadCommand(rawInput, currentLevel = DEFAULT_LEVEL
   if (verb === 'status') return { type: 'status' };
   if (verb === 'crew') return { type: 'crew' };
   if (verb === 'gain' || verb === 'stats') return { type: 'gain' };
+  if (verb === 'memory') return { type: 'memory', value: trimmed.slice(6).trim() || 'inspect' };
   if (verb === 'persona') {
     const per = normalizePersona(parts[1]);
     return per ? { type: 'persona', value: per } : { type: 'invalid' };
@@ -90,10 +97,10 @@ export default function registerPropellerheadPi(host) {
   }
 
   const commandSpec = {
-    description: 'Configure PropellerHead level (lite|full|paranoid|off), persona (danny|dani), slice, invariant, or git sharing',
+    description: 'Configure PropellerHead level (lite|full|paranoid|off), persona (danny|dani), slice, invariant, memory, or git sharing',
     getArgumentCompletions: (prefix) => {
       const p = String(prefix || '').trimStart();
-      return [...LEVELS, 'ultra', 'off', 'status', 'persona danny', 'persona dani', 'slice ', 'invariant ', 'share on', 'share off', 'crew', 'gain']
+      return [...LEVELS, 'ultra', 'off', 'status', 'persona danny', 'persona dani', 'slice ', 'invariant ', 'share on', 'share off', 'crew', 'gain', 'memory inspect']
         .filter((opt) => opt.startsWith(p))
         .map((value) => ({ value, label: value }));
     },
@@ -151,7 +158,11 @@ export default function registerPropellerheadPi(host) {
         ctx?.ui?.notify?.(formatGainReport(process.cwd()), 'info');
         return;
       }
-      ctx?.ui?.notify?.('Usage: /propellerhead [lite|full|paranoid|off|persona danny|dani|slice <val>|invariant <rule>|share on|off|crew|gain]', 'warning');
+      if (cmd.type === 'memory') {
+        ctx?.ui?.notify?.(runMemoryInspectorCommand(cmd.value, process.cwd(), process.env), 'info');
+        return;
+      }
+      ctx?.ui?.notify?.('Usage: /propellerhead [lite|full|paranoid|off|persona danny|dani|slice <val>|invariant <rule>|share on|off|crew|gain|memory inspect]', 'warning');
     },
   };
 
@@ -159,7 +170,7 @@ export default function registerPropellerheadPi(host) {
     host.registerCommand(alias, commandSpec);
   }
 
-  for (const skillCmd of ['propellerhead-decomp', 'propellerhead-premortem', 'propellerhead-postmortem', 'propellerhead-gain']) {
+  for (const skillCmd of ['propellerhead-decomp', 'propellerhead-premortem', 'propellerhead-postmortem', 'propellerhead-gain', 'propellerhead-memory']) {
     host.registerCommand(skillCmd, {
       description: `Run /skill:${skillCmd}`,
       handler: (args, ctx) => {
@@ -206,6 +217,10 @@ export default function registerPropellerheadPi(host) {
     try {
       const vibesCtx = formatVibesIncidentContext(cwd);
       if (vibesCtx) parts.push(vibesCtx);
+    } catch {}
+    try {
+      const memCtx = formatCompactMemoryDigest(cwd, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
+      if (memCtx) parts.push(memCtx);
     } catch {}
     const bundle = parts.join('\n\n');
     if (evt?.systemPromptOptions?.sections && typeof evt.systemPromptOptions.sections === 'object') {

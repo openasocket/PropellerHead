@@ -1,8 +1,9 @@
 'use strict';
 // SessionStart: load the PropellerHead ruleset for this session's level and active persona (danny|dani),
-// adapt rules for Singleton vs. Multi-Peer Crew Ensemble coexistence, and inject persisted .propellerhead.json
-// active invariants, forward DAG slices, topology seam flows from .neckbeard.json,
-// Crew peer summary (emitted once by the deterministic Ensemble Leader), and VIBES (.ai-audit/) TRACE incidents.
+// adapt rules for Singleton vs. Dynamic Multi-Peer Crew Ensemble coexistence, inject compact persisted
+// .propellerhead.json active invariants, forward DAG slices, topology seam flows from .neckbeard.json,
+// Crew peer summary (emitted once by the deterministic Ensemble Leader), VIBES (.ai-audit/) TRACE incidents,
+// and Deviation-Driven $CREW_CONFIG_DIR 3-Tier Memory digest (when non-empty).
 
 const {
   readInput,
@@ -15,6 +16,7 @@ const {
   formatEnsembleRules,
 } = require('./lib');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
+const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
 
 (async () => {
   const input = await readInput();
@@ -36,6 +38,11 @@ const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = 
   try {
     const vibes = formatVibesIncidentContext(cwd);
     if (vibes) text += '\n\n' + vibes;
+  } catch { /* best-effort */ }
+
+  try {
+    const mem = formatCompactMemoryDigest(cwd, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
+    if (mem) text += '\n\n' + mem;
   } catch { /* best-effort */ }
 
   emitContext('SessionStart', text);

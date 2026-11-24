@@ -3,28 +3,37 @@
 // Cross-platform (Windows, macOS, Linux) auto-discovery installer & updater for PropellerHead.
 // Finds all installed local AI coding agent harnesses compatible with PropellerHead (Claude Code,
 // Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi, Oh My Pi, OpenCode,
-// Kilo Code) and updates their plugins/caches to the current PropellerHead release.
+// Kilo Code), updates their plugins/caches to the current PropellerHead release, and atomically
+// registers PropellerHead's drop-in presence descriptor in $CREW_CONFIG_DIR/registry/personas/.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const {
+  resolveCrewConfigDir,
+  validatePersonaDescriptor,
+  MAX_PERSONA_DESCRIPTOR_BYTES,
+} = require('../hooks/ensemble');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPO_SLUG = 'openasocket/PropellerHead';
 const REPO_URL = 'https://github.com/openasocket/PropellerHead';
 const REPO_GIT_URL = 'https://github.com/openasocket/PropellerHead.git';
+const MAX_PRESENCE_LINE_BYTES = 4096;
 
 const SYNC_ITEMS = [
   'AGENTS.md',
   'README.md',
   'SPEC.md',
   'CREW_PROTOCOL.md',
+  'crew-persona.json',
   'package.json',
   'plugin.json',
   'gemini-extension.json',
   '.claude-plugin',
   '.codex-plugin',
+  '.crew',
   '.github',
   '.grok-plugin',
   '.opencode',
@@ -44,7 +53,107 @@ function readCurrentVersion() {
 }
 
 function getHomeDir(env = process.env) {
-  return env.HOME || env.USERPROFILE || os.homedir();
+  return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
+}
+
+function loadAndValidatePersonaManifest(rootDir = ROOT) {
+  const manifestPath = path.join(rootDir, 'crew-persona.json');
+  const st = fs.lstatSync(manifestPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error('crew-persona.json must be a regular file (symlinks forbidden)');
+  }
+  if (st.size > MAX_PERSONA_DESCRIPTOR_BYTES) {
+    throw new Error(`crew-persona.json exceeds ${MAX_PERSONA_DESCRIPTOR_BYTES} byte limit`);
+  }
+  const raw = fs.readFileSync(manifestPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (parsed.schemaVersion !== 1) {
+    throw new Error(`crew-persona.json schemaVersion must be 1 (got ${parsed.schemaVersion})`);
+  }
+  const check = validatePersonaDescriptor(parsed, raw);
+  if (!check.ok) {
+    throw new Error(`Invalid crew-persona.json: ${check.reason}`);
+  }
+  return { raw, manifest: parsed, normalized: check.descriptor };
+}
+
+// Atomically registers ONLY PropellerHead's drop-in descriptor in `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`
+// and appends a single `<4096B` LF-only presence event to `$CREW_CONFIG_DIR/registry/presence.jsonl`.
+// On `--dry-run`, logs target paths cleanly without creating directories or writing files.
+function registerCrewPresence(options = {}) {
+  const env = options.env || process.env;
+  const dryRun = Boolean(options.dryRun);
+  const rootDir = options.rootDir || ROOT;
+
+  const { manifest } = loadAndValidatePersonaManifest(rootDir);
+  const crewDir = resolveCrewConfigDir(env);
+  const registryDir = path.join(crewDir, 'registry');
+  const personasDir = path.join(registryDir, 'personas');
+  const targetPath = path.join(personasDir, `${manifest.id}.json`);
+  const presencePath = path.join(registryDir, 'presence.jsonl');
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      registered: false,
+      id: manifest.id,
+      version: manifest.version,
+      targetPath,
+      presencePath,
+      action: `would register ${manifest.id} -> ${targetPath}`,
+    };
+  }
+
+  for (const checkDir of [registryDir, personasDir]) {
+    if (fs.existsSync(checkDir) && fs.lstatSync(checkDir).isSymbolicLink()) {
+      throw new Error(`Refusing to write into symlinked registry directory: ${checkDir}`);
+    }
+  }
+  fs.mkdirSync(personasDir, { recursive: true, mode: 0o700 });
+
+  if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symlinked persona descriptor: ${targetPath}`);
+  }
+  if (fs.existsSync(presencePath) && fs.lstatSync(presencePath).isSymbolicLink()) {
+    throw new Error(`Refusing to append to symlinked presence log: ${presencePath}`);
+  }
+
+  // Atomic tmp + rename write of ONLY our own persona descriptor
+  const serialized = JSON.stringify(manifest, null, 2) + '\n';
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSONA_DESCRIPTOR_BYTES) {
+    throw new Error(`Serialized descriptor exceeds ${MAX_PERSONA_DESCRIPTOR_BYTES} bytes`);
+  }
+  const tmpPath = path.join(personasDir, `.${manifest.id}.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, targetPath);
+
+  // Append one <4096B LF-only JSONL presence event
+  const presenceEvent = {
+    tsIso: new Date().toISOString(),
+    event: 'installed',
+    id: manifest.id,
+    handle: manifest.handle,
+    version: manifest.version,
+    pipelinePriority: manifest.pipelinePriority,
+    storeFile: manifest.storeFile,
+  };
+  const presenceLine = JSON.stringify(presenceEvent).replace(/[\r\n]+/g, ' ');
+  if (Buffer.byteLength(presenceLine, 'utf8') >= MAX_PRESENCE_LINE_BYTES) {
+    throw new Error(`Presence event exceeds < ${MAX_PRESENCE_LINE_BYTES} UTF-8 bytes`);
+  }
+  fs.appendFileSync(presencePath, presenceLine + '\n', { encoding: 'utf8', mode: 0o600 });
+
+  return {
+    ok: true,
+    dryRun: false,
+    registered: true,
+    id: manifest.id,
+    version: manifest.version,
+    targetPath,
+    presencePath,
+    action: `registered ${manifest.id} -> ${targetPath}`,
+  };
 }
 
 function findBinaryOnPath(binaryName, env = process.env) {
@@ -121,6 +230,9 @@ function getLatestCommitSha() {
 
 function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
   const text = String(tomlContent || '');
+  if (!/^[a-z0-9-]+$/.test(String(pluginId || ''))) {
+    throw new Error(`Invalid Grok plugin ID "${pluginId}"`);
+  }
   if (!text.includes('[plugins]')) {
     return (text ? text.trimEnd() + '\n\n' : '') + `[plugins]\nenabled = ["${pluginId}"]\n`;
   }
@@ -142,7 +254,7 @@ function mergeGrokEnabledPluginsToml(tomlContent, pluginId) {
       const matches = trimmed.match(/"([^"]+)"|'([^']+)'/g) || [];
       for (const m of matches) {
         const clean = m.slice(1, -1).trim();
-        if (clean) collected.add(clean);
+        if (clean && /^[a-z0-9-]+$/.test(clean)) collected.add(clean);
       }
     }
   }
@@ -486,11 +598,14 @@ function syncAllHarnesses(options = {}) {
     ...syncPiAndOpenCode(bins, home, version, opts),
   ];
 
+  const registry = registerCrewPresence({ env, dryRun });
+
   return {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
     results,
+    registry,
   };
 }
 
@@ -507,6 +622,10 @@ function formatSyncReport(report) {
   lines.push('─'.repeat(86));
   const updatedCount = report.results.filter((r) => r.detected).length;
   lines.push(`  Harnesses updated : ${updatedCount} / ${report.results.length} compatible agent harnesses detected`);
+  if (report.registry) {
+    lines.push(`  Crew Registry     : ${report.registry.action}`);
+    lines.push(`  Presence Log      : ${report.registry.presencePath}${report.dryRun ? ' (dry-run; no files written)' : ''}`);
+  }
   return lines.join('\n');
 }
 
@@ -525,6 +644,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  SYNC_ITEMS,
+  resolveCrewConfigDir,
+  loadAndValidatePersonaManifest,
+  registerCrewPresence,
   findBinaryOnPath,
   mergeGrokEnabledPluginsToml,
   syncAllHarnesses,

@@ -46,6 +46,8 @@ test('repository and skill directory layout matches SPEC.md', () => {
     'README.md',
     'SPEC.md',
     'CREW_PROTOCOL.md',
+    'crew-persona.json',
+    '.crew/sparks.example.yaml',
     'assets/hero.jpg',
     'package.json',
     'plugin.json',
@@ -66,10 +68,12 @@ test('repository and skill directory layout matches SPEC.md', () => {
     'skills/propellerhead-premortem/SKILL.md',
     'skills/propellerhead-postmortem/SKILL.md',
     'skills/propellerhead-gain/SKILL.md',
+    'skills/propellerhead-memory/SKILL.md',
     'hooks/claude-hooks.json',
     'hooks/lib.js',
     'hooks/ensemble.js',
     'hooks/decomp.js',
+    'hooks/memory.js',
     'hooks/guard.js',
     'hooks/prompt.js',
     'hooks/session-start.js',
@@ -150,10 +154,24 @@ test('branch skills, subagents, and copilot instructions content', () => {
   assert.match(gain, /Variant Multiplier/);
   assert.ok(gain.includes('node hooks/decomp.js --gain'));
 
+  const memory = readText('skills/propellerhead-memory/SKILL.md');
+  assert.match(memory, /3-Tier Memory Inspector/);
+  assert.ok(memory.includes('node hooks/memory.js'));
+  assert.match(memory, /Hard Compliance Compartment Wall/);
+  assert.match(memory, /Anti-Memory-Poisoning Gate/);
+
+  const sparks = readText('.crew/sparks.example.yaml');
+  assert.match(sparks, /engine:\s*crew-spark/);
+  assert.match(sparks, /persona:\s*propellerhead/);
+  assert.match(sparks, /delta_only:\s*true/);
+  assert.match(sparks, /INV-15/);
+  assert.ok(sparks.includes('{{SPARK_'));
+
   const copilot = readText('.github/copilot-instructions.md');
   assert.ok(copilot.includes('AGENTS.md'));
   assert.ok(copilot.includes('propellerhead-decomp'));
   assert.ok(copilot.includes('propellerhead-postmortem'));
+  assert.ok(copilot.includes('propellerhead-memory'));
 });
 
 test('shared description pitch across manifests, README, and zero real local paths in tracked files', () => {

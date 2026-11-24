@@ -8,3 +8,4 @@ Skills in `skills/`:
 - `propellerhead-premortem` — Branch 2 (Pre-Mortem): stress-test designs before coding against `.neckbeard.json` load targets, races, truncation, partial writes, and schema drift.
 - `propellerhead-postmortem` — Branch 3 (Post-Mortem Analysis): 5-Whys & Fault-Tree post-mortem analysis that traces $T_0 \rightarrow$ divergence $\rightarrow$ crash, bans downstream symptom traps, finds sibling variants across `architecture.flows`, and locks permanent invariants.
 - `propellerhead-gain` — local telemetry scoreboard for DAG slices shipped, parallel conflict-free slices, symptom traps rejected, sibling variant multiplier, and VIBES TRACE incidents.
+- `propellerhead-memory` — unified `$CREW_CONFIG_DIR` 3-Tier Memory Inspector (`inspect`, `pin`, `unpin`, `edit`, `forget`, `reset`) with Hard Compliance Compartment Wall & Anti-Memory-Poisoning Gate audits.

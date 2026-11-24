@@ -1,6 +1,7 @@
 // PropellerHead native plugin for OpenCode & Kilo Code.
-// Mounts the five PropellerHead skills and injects the active Decomposition Ladder & 3 Gates,
-// .propellerhead.json DAG slices / invariants / banned symptom traps, Crew peer summary, and VIBES TRACE telemetry.
+// Mounts the PropellerHead skills and injects the active Decomposition Ladder & 3 Gates,
+// .propellerhead.json DAG slices / invariants / banned symptom traps, Crew peer summary,
+// VIBES TRACE telemetry, and compact $CREW_CONFIG_DIR 3-Tier Memory digest.
 
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -12,6 +13,7 @@ const require = createRequire(import.meta.url);
 const { defaultLevel, defaultPersona, normalizeLevel, rules, detectCrewEnsemble, formatEnsembleRules } = require('../../hooks/lib.js');
 const { handleSubcommand, parseCommand } = require('../../hooks/prompt.js');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('../../hooks/decomp.js');
+const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('../../hooks/memory.js');
 
 let sessionLevel = defaultLevel();
 
@@ -28,6 +30,10 @@ function assembleContextPayload(workspaceRoot = process.cwd()) {
   try {
     const vibesBlock = formatVibesIncidentContext(workspaceRoot);
     if (vibesBlock) blocks.push(vibesBlock);
+  } catch {}
+  try {
+    const memBlock = formatCompactMemoryDigest(workspaceRoot, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
+    if (memBlock) blocks.push(memBlock);
   } catch {}
   return blocks.join('\n\n');
 }
@@ -68,7 +74,7 @@ export default {
       await hostCtx.command.transform((registry) => {
         registry.add({
           name: 'propellerhead',
-          description: 'Manage PropellerHead level, persona (danny|dani), DAG slices, invariants, git sharing, and Crew status',
+          description: 'Manage PropellerHead level, persona (danny|dani), DAG slices, invariants, memory, git sharing, and Crew status',
           execute: async ({ prompt }) => {
             const parsed = parseCommand(`/propellerhead ${(prompt && prompt.text) || ''}`);
             if (typeof parsed === 'string' && normalizeLevel(parsed)) sessionLevel = normalizeLevel(parsed);
