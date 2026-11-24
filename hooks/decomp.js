@@ -517,8 +517,18 @@ function sanitizeBoundaryRef(rawBoundary) {
 // 1. Checks for missing dependencies and cyclic dependencies (`dependsOn` cycle detection).
 // 2. Computes topological depth and transitive dependency reachability for every slice.
 // 3. Checks that parallel slices (slices at the same topological depth, or slices with no dependency path between them)
-//    have 100% disjoint `files` arrays so parallel Claude Agent Team teammates or worker subagents never collide.
-// 4. Optionally checks against RainMaker's cutline items.
+//    have 100% disjoint `files` / `filesInScope` arrays so parallel Claude Agent Team teammates or worker subagents never collide.
+// 4. Checks that a slice's `filesInScope` / `files` never overlaps its own `filesOutOfScope` forbidden paths.
+// 5. Optionally checks against RainMaker's cutline items.
+const ALLOWED_ISOLATION_ENV_VARS = new Set(['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR']);
+
+function pathsOverlap(filePath, forbiddenPath) {
+  const f = String(filePath || '').replace(/\/+$/, '');
+  const p = String(forbiddenPath || '').replace(/\/+$/, '');
+  if (!f || !p) return false;
+  return f === p || f.startsWith(`${p}/`) || p.startsWith(`${f}/`);
+}
+
 function validateDagSlices(slices, options = {}) {
   if (!Array.isArray(slices)) {
     return {
@@ -527,6 +537,7 @@ function validateDagSlices(slices, options = {}) {
       cycles: [],
       missingDeps: [],
       fileCollisions: [],
+      scopeOverlaps: [],
       cutlineViolations: [],
       depths: {},
       layers: [],
@@ -540,10 +551,28 @@ function validateDagSlices(slices, options = {}) {
     const id = String(s.sliceId || s.id || '').trim();
     if (!id) continue;
     if (byId.has(id)) duplicateIds.push(id);
+    const rawFiles = [
+      ...(Array.isArray(s.filesInScope) ? s.filesInScope : []),
+      ...(Array.isArray(s.files) ? s.files : []),
+    ];
+    const files = [];
+    for (const f of rawFiles) {
+      const clean = sanitizeRelPath(String(f)) || String(f).trim();
+      if (clean && !files.includes(clean)) files.push(clean);
+    }
+    const filesOutOfScope = [];
+    if (Array.isArray(s.filesOutOfScope)) {
+      for (const f of s.filesOutOfScope) {
+        const clean = sanitizeRelPath(String(f)) || String(f).trim();
+        if (clean && !filesOutOfScope.includes(clean)) filesOutOfScope.push(clean);
+      }
+    }
     byId.set(id, {
       sliceId: id,
-      files: Array.isArray(s.files) ? s.files.map((f) => sanitizeRelPath(String(f)) || String(f).trim()).filter(Boolean) : [],
+      files,
+      filesOutOfScope,
       dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn.map((d) => String(d).trim()).filter(Boolean) : [],
+      goal: String(s.goal || ''),
       contract: String(s.contract || ''),
       module: String(s.module || ''),
     });
@@ -652,12 +681,24 @@ function validateDagSlices(slices, options = {}) {
     }
   }
 
+  // Check that no slice lists a path in both filesInScope/files and filesOutOfScope
+  const scopeOverlaps = [];
+  for (const node of entries) {
+    for (const f of node.files) {
+      for (const forbidden of node.filesOutOfScope) {
+        if (pathsOverlap(f, forbidden)) {
+          scopeOverlaps.push({ sliceId: node.sliceId, file: f, forbiddenPath: forbidden });
+        }
+      }
+    }
+  }
+
   // Check optional RainMaker cutline compliance
   const cutlineViolations = [];
   const rawCutline = Array.isArray(options.cutline) ? options.cutline : [];
   if (rawCutline.length > 0) {
     for (const node of entries) {
-      const targetText = `${node.files.join(' ')} ${node.contract} ${node.module}`.toLowerCase();
+      const targetText = `${node.files.join(' ')} ${node.goal} ${node.contract} ${node.module}`.toLowerCase();
       for (const rule of rawCutline) {
         const cleanRule = String(rule || '').trim();
         if (!cleanRule) continue;
@@ -670,12 +711,13 @@ function validateDagSlices(slices, options = {}) {
   }
 
   return {
-    valid: !hasCycle && duplicateIds.length === 0 && missingDeps.length === 0 && fileCollisions.length === 0 && cutlineViolations.length === 0,
+    valid: !hasCycle && duplicateIds.length === 0 && missingDeps.length === 0 && fileCollisions.length === 0 && scopeOverlaps.length === 0 && cutlineViolations.length === 0,
     hasCycle,
     cycles,
     duplicateIds,
     missingDeps,
     fileCollisions,
+    scopeOverlaps,
     cutlineViolations,
     depths,
     layers,
@@ -696,18 +738,42 @@ function sanitizeDagSlices(slices, maxSlices = 32, env = process.env) {
     const sliceId = sanitizeText(String(s.sliceId || s.id || ''), 32).replace(/\s+/g, '-');
     if (!sliceId || seenIds.has(sliceId)) continue;
     const files = [];
-    if (Array.isArray(s.files)) {
-      for (const f of s.files) {
-        const cleanFile = sanitizeRelPath(String(f || ''));
-        if (cleanFile && !files.includes(cleanFile) && files.length < 24) files.push(cleanFile);
-      }
+    const rawFiles = [
+      ...(Array.isArray(s.filesInScope) ? s.filesInScope : []),
+      ...(Array.isArray(s.files) ? s.files : []),
+    ];
+    for (const f of rawFiles) {
+      const cleanFile = sanitizeRelPath(String(f || ''));
+      if (cleanFile && !files.includes(cleanFile) && files.length < 24) files.push(cleanFile);
     }
     if (files.length === 0) continue;
+    const filesOutOfScope = [];
+    if (Array.isArray(s.filesOutOfScope)) {
+      for (const f of s.filesOutOfScope) {
+        const cleanOut = sanitizeRelPath(String(f || ''));
+        if (cleanOut && !filesOutOfScope.includes(cleanOut) && filesOutOfScope.length < 24) {
+          filesOutOfScope.push(cleanOut);
+        }
+      }
+    }
     const rawOwner = String(s.owner || 'neckbeard').trim().toLowerCase();
     const owner = dynamicOwners.has(rawOwner) ? rawOwner : 'neckbeard';
     const dependsOn = Array.isArray(s.dependsOn)
       ? s.dependsOn.map((d) => sanitizeText(String(d || ''), 32).replace(/\s+/g, '-')).filter((d) => d && d !== sliceId)
       : [];
+    const goal = sanitizeText(String(s.goal || ''), 200);
+    const doneWhenCommand = sanitizeText(String(s.doneWhenCommand || ''), 200);
+    const budget = sanitizeText(String(s.budget || ''), 64);
+    const reviewer = sanitizeText(String(s.reviewer || ''), 64);
+    let worktreeIsolation;
+    if (s.worktreeIsolation === true) {
+      worktreeIsolation = true;
+    } else if (Array.isArray(s.worktreeIsolation)) {
+      const cleanVars = s.worktreeIsolation
+        .map((v) => String(v || '').trim())
+        .filter((v, idx, arr) => ALLOWED_ISOLATION_ENV_VARS.has(v) && arr.indexOf(v) === idx);
+      if (cleanVars.length > 0) worktreeIsolation = cleanVars;
+    }
     seenIds.add(sliceId);
     out.push({
       sliceId,
@@ -715,6 +781,13 @@ function sanitizeDagSlices(slices, maxSlices = 32, env = process.env) {
       owner,
       module: sanitizeText(String(s.module || '(root)'), 48),
       files,
+      ...(Array.isArray(s.filesInScope) ? { filesInScope: [...files] } : {}),
+      ...(filesOutOfScope.length > 0 ? { filesOutOfScope } : {}),
+      ...(goal ? { goal } : {}),
+      ...(doneWhenCommand ? { doneWhenCommand } : {}),
+      ...(budget ? { budget } : {}),
+      ...(reviewer ? { reviewer } : {}),
+      ...(worktreeIsolation !== undefined ? { worktreeIsolation } : {}),
       dependsOn,
       contract: sanitizeText(String(s.contract || ''), 200),
     });
@@ -870,6 +943,10 @@ function checkPropellerheadJson(text) {
     if (dagCheck.fileCollisions.length > 0) {
       const c = dagCheck.fileCollisions[0];
       return `parallel file collision in .propellerhead.json dagSlices: ${c.sliceA} and ${c.sliceB} both touch "${c.file}"`;
+    }
+    if (dagCheck.scopeOverlaps && dagCheck.scopeOverlaps.length > 0) {
+      const o = dagCheck.scopeOverlaps[0];
+      return `filesInScope/filesOutOfScope overlap in .propellerhead.json dagSlices: ${o.sliceId} includes forbidden path "${o.file}" (matches "${o.forbiddenPath}")`;
     }
   }
   if (Array.isArray(parsed.causalChains)) {
@@ -1395,7 +1472,9 @@ function formatProjectContext(root = process.cwd(), env = process.env, options =
     }
     if (cfg.dagSlices.length > 0) {
       const check = validateDagSlices(cfg.dagSlices);
-      const status = check.valid ? `conflict-free (${check.layers.length} depth layer(s))` : `CONFLICT (${check.fileCollisions.length} file collision(s))`;
+      const status = check.valid
+        ? `conflict-free (${check.layers.length} depth layer(s))`
+        : `CONFLICT (${check.fileCollisions.length} file collision(s)${check.scopeOverlaps && check.scopeOverlaps.length ? `, ${check.scopeOverlaps.length} scope overlap(s)` : ''})`;
       lines.push(`Forward DAG [${cfg.dagSlices.length} slice(s) · ${status}]: ${cfg.dagSlices.slice(0, 4).map((s) => `${s.sliceId}(${s.files.join(',')})`).join(' -> ')}`);
     }
     if (cfg.causalChains.length > 0 || cfg.invariants.length > 0 || cfg.premortems.length > 0) {

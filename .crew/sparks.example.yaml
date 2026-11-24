@@ -49,10 +49,12 @@ sparks:
       at `{{SPARK_TIMESTAMP_ISO}}` (since `{{SPARK_LAST_RUN_ISO}}`).
       1. Read `.propellerhead.json`, plus strictly read-only `.rainmaker.json` (`activeOutcome`, `cutline`)
          and `.neckbeard.json` (`boundaries`, `architecture.flows`, `load`).
-      2. If `dagSlices`, `cutline`, and `architecture.flows` are unchanged and 100% conflict-free,
-         emit `No change` and exit.
-      3. On any cycle, parallel file collision, or cutline drift, emit a `[PROPELLERHEAD-DAG]`
-         re-slice specification and a `[CREW-PUSHBACK id={{SPARK_RUN_ID}} from=propellerhead severity=strategic]`
+      2. If `dagSlices`, `cutline`, and `architecture.flows` are unchanged and 100% conflict-free
+         (including zero `filesInScope`/`filesOutOfScope` overlap), emit `No change` and exit.
+      3. On any cycle, parallel file collision, scope overlap, cutline drift, or `INV-LLM-07` breach
+         (slice stuck `> 20 min` or failing `3` review rounds), emit a `[PROPELLERHEAD-DAG]`
+         re-slice specification (with full 6-field brief + `CREW_PORT_BASE`/`CREW_DB_PATH`/`CREW_TMP_DIR`
+         isolation) and a `[CREW-PUSHBACK id={{SPARK_RUN_ID}} from=propellerhead severity=strategic]`
          card, and append a sanitized (`< 4096`B, LF-only) `dag-conflict` or `cutline-drift`
          proposal to `.rainmaker-inbox.jsonl`. Never mutate sibling `.<peer>.json` stores.
 
@@ -118,6 +120,8 @@ sparks:
       Run `/propellerhead-premortem` in delta-only mode for run `{{SPARK_RUN_ID}}` at
       `{{SPARK_TIMESTAMP_ISO}}`.
       1. Compare active `dagSlices` and `premortems` in `.propellerhead.json` against read-only
-         `.neckbeard.json` `load` and `boundaries`. If no slice or boundary changed, emit `No change`.
+         `.neckbeard.json` `load` and `boundaries`, verifying per-worktree `CREW_PORT_BASE`,
+         `CREW_DB_PATH`, and `CREW_TMP_DIR` isolation on parallel slices that run servers, tests, or
+         DB migrations. If no slice or boundary changed, emit `No change`.
       2. For each unguarded seam, persist a sanitized `PRE-*` hazard + mitigation in `.propellerhead.json`
          and emit a `[PROPELLERHEAD-DAG]` handoff for `NeckBeard` and `EdgeLord`.

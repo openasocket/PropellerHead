@@ -207,11 +207,27 @@ Acceptance proof: npm test 21/21 passing + VALID_JS_OK on dashboard.html.
 ```
 
 ### 3.2 `PropellerHead` (Decomp Danny/Dani) $\rightarrow$ Forward Decomp / Reverse Post-Mortem Envelope
+Every atomic forward slice carries a **6-field zero-assumption brief** (*context is passed, never assumed*): `goal`, `filesInScope`, `filesOutOfScope`, `doneWhenCommand` (must exit `0`), `budget`, and `reviewer` (preferring a cross-model-family verifier when `>= 2` families exist), plus per-worktree `CREW_PORT_BASE`, `CREW_DB_PATH`, and `CREW_TMP_DIR` isolation when parallel slices run servers/tests/migrations and `INV-LLM-07` auto-reslice (`> 20 min` stuck or `3` failed review rounds):
 ```text
 [PROPELLERHEAD-SPEC id=VAL-01 mode=forward|postmortem slices=2 invariant=INV-01]
-Slice 1 (hooks/surface.js): Add ALLOWED_ARCH_ROLES, buildArchitectureMap, sanitizeArchitecture, and Arch Map context line.
-Slice 2 (hooks/band-import.js, hooks/band/dashboard.ts): Persist ws.architecture in workspaces-meta.json and display flows.
-Pre-Mortem Hazard: MAP_BUDGET=680 will truncate the new Arch Map line; raise MAP_BUDGET to 1200.
+Slice 1 [dependsOn: none]:
+  goal: Export buildArchitectureMap and sanitizeArchitecture with zero-dep regex scanning
+  filesInScope: hooks/surface.js
+  filesOutOfScope: hooks/band-import.js, hooks/band/dashboard.ts, .neckbeard.json
+  doneWhenCommand: node --test test/hooks.test.js
+  budget: $1.20 / 15m
+  reviewer: edgelord (cross-model-family preferred when >= 2 families available)
+  worktreeIsolation: CREW_PORT_BASE, CREW_DB_PATH, CREW_TMP_DIR
+Slice 2 [dependsOn: SLICE-1]:
+  goal: Persist ws.architecture in workspaces-meta.json and display inter-module flows
+  filesInScope: hooks/band-import.js, hooks/band/dashboard.ts
+  filesOutOfScope: hooks/surface.js
+  doneWhenCommand: npm test
+  budget: $1.50 / 15m
+  reviewer: hipster-verifier (cross-model-family preferred when >= 2 families available)
+  worktreeIsolation: CREW_PORT_BASE, CREW_DB_PATH, CREW_TMP_DIR
+Pre-Mortem Hazard: MAP_BUDGET=680 will truncate the new Arch Map line; raise MAP_BUDGET to 1200. Parallel test runners must use CREW_PORT_BASE, CREW_DB_PATH, and CREW_TMP_DIR.
+Circuit Breaker (INV-LLM-07): Stop and re-decompose into smaller slices if stuck > 20 min or after 3 failed review rounds.
 
 Causal chain / DAG: SLICE-1 (surface.js) -> SLICE-2 (band-import.js & dashboard.ts) -> SLICE-3 (test/hooks.test.js).
 Symptom traps rejected: Do not compute flows only in browser JS; persist sanitized flows in .neckbeard.json so SessionStart sees them too.
