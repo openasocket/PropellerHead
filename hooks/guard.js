@@ -2,7 +2,8 @@
 // PreToolUse guard for PropellerHead.
 //   full:     blocks hard-coded secrets, uncensored/invalid .propellerhead.json writes (including cyclic DAGs,
 //             parallel file collisions, and symptom-only causal chains missing rootMechanism/symptomTrapRejected),
-//             uncensored writes to sibling Crew stores, and direct tampering with immutable VIBES .ai-audit/ files.
+//             uncensored writes to all 13 Crew Universe sibling stores & .rainmaker-inbox.jsonl, and direct tampering
+//             with immutable VIBES .ai-audit/ files.
 //   paranoid: also blocks pipe-to-shell installs, disabled TLS checks,
 //             world-writable permissions, skipped git hooks, and literal credentials.
 //   lite/off: does nothing.
@@ -10,6 +11,11 @@
 const path = require('path');
 const { readInput, readLevel, recordGuardBlock, emitDeny } = require('./lib');
 const { checkPropellerheadJson, checkCrewStoreJson } = require('./decomp');
+const { CREW_PIPELINE_ORDER } = require('./ensemble');
+
+const CREW_STORE_PATTERN = new RegExp(
+  `(?:^|[\\\\/])(?:\\.(?:${CREW_PIPELINE_ORDER.join('|')})\\.json|\\.rainmaker-inbox\\.jsonl)$`
+);
 
 const SECRETS = [
   ['private key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
@@ -119,8 +125,10 @@ function check(tool, input, level) {
     }
   }
 
-  if ((tool === 'Write' || tool === 'Edit') && /(?:^|[\\/])\.(?:rainmaker|propellerhead|neckbeard|hipster|edgelord)\.json$|(?:^|[\\/])\.rainmaker-inbox\.jsonl$/.test(where)) {
-    const badCrew = checkCrewStoreJson(text, where);
+  if ((tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit') && CREW_STORE_PATTERN.test(where)) {
+    const badCrew = tool === 'Write'
+      ? checkCrewStoreJson(text, where)
+      : checkCrewStoreJson(JSON.stringify({ patch: text }), 'patch.json');
     if (badCrew) {
       return `propellerhead blocked this ${tool} to crew store (${path.basename(where)}): ${badCrew}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
     }
@@ -143,7 +151,7 @@ function check(tool, input, level) {
   return null;
 }
 
-module.exports = { check, findSecret, findVibesTamper, payload };
+module.exports = { check, findSecret, findVibesTamper, payload, CREW_STORE_PATTERN };
 
 if (require.main === module) {
   (async () => {

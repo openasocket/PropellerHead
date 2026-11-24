@@ -103,6 +103,21 @@
         "hooks/guard.js"
       ],
       "invariantId": "INV-01"
+    },
+    {
+      "id": "IR-02",
+      "classification": "schema-drift",
+      "symptom": "Leader-election split-brain and missed sibling store censorship when HeadHoncho or the 8 new Crew Universe personas coexist with PropellerHead",
+      "trigger": "Cross-repo ensemble coexistence after Crew expanded from the Founding 5 to the canonical 13-persona roster",
+      "rootMechanism": "Hardcoded Founding-5 lists in hooks/ensemble.js, hooks/guard.js, and hooks/decomp.js drifted from the canonical 13-persona CREW_PIPELINE_ORDER",
+      "symptomTrapRejected": "Do not only add headhoncho as a one-off special case in session-start.js or duplicate a hardcoded 13-persona regex in guard.js and decomp.js",
+      "variantsFound": [
+        "hooks/ensemble.js",
+        "hooks/guard.js",
+        "hooks/decomp.js",
+        "hooks/prompt.js"
+      ],
+      "invariantId": "INV-03"
     }
   ],
   "invariants": [
@@ -117,6 +132,12 @@
       "module": "skills",
       "rule": "AGENTS.md and skills/propellerhead/SKILL.md body after YAML frontmatter must remain byte-for-byte identical (<= 110 lines).",
       "testFile": "test/portable.test.js"
+    },
+    {
+      "id": "INV-03",
+      "module": "hooks",
+      "rule": "CREW_PIPELINE_ORDER and CREW_STORE_FILES in hooks/ensemble.js are the single canonical 13-persona source of truth; hooks/guard.js and hooks/decomp.js must derive store patterns, peer maps, and allowed owners from it.",
+      "testFile": "test/hooks.test.js"
     }
   ]
 }

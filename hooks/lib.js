@@ -9,6 +9,7 @@ const { createHash } = require('crypto');
 const {
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
+  getHomeDir,
   detectCrewEnsemble,
   formatEnsembleRules,
 } = require('./ensemble');
@@ -212,6 +213,7 @@ module.exports = {
   rules,
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
+  getHomeDir,
   detectCrewEnsemble,
   formatEnsembleRules,
 };
