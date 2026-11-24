@@ -117,6 +117,11 @@ test('core ruleset parity, line limits, required phrases, and forbidden terms', 
     'CREW_DB_PATH',
     'CREW_TMP_DIR',
     'INV-LLM-07',
+    'Grounded Candor (Anti-Sycophancy)',
+    'No filler praise',
+    'verifiable evidence',
+    'compliment sandwiches',
+    'social pressure',
   ];
 
   for (const phrase of requiredPhrases) {
