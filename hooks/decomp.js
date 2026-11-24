@@ -1,7 +1,8 @@
 'use strict';
 // Single-Owner Decomposition & Post-Mortem Store (.propellerhead.json), DAG disjointness & cycle validator,
 // Reverse Post-Mortem causal-chain sanitizer, Pre-Mortem & Invariant store, Upstream/Downstream Blast-Radius analyzer
-// from .neckbeard.json architecture.flows, RainMaker cutline validator, and VIBES (.ai-audit/) TRACE reader.
+// from .neckbeard.json architecture.flows, RainMaker cutline validator, multi-view RT-GATE-01 de-obfuscator,
+// and VIBES (.ai-audit/) TRACE reader.
 
 const fs = require('fs');
 const os = require('os');
@@ -9,9 +10,10 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
 const { normalizePersona, personaLabel, readGuardStats } = require('./lib');
-const { CREW_PIPELINE_ORDER, CREW_STORE_FILES } = require('./ensemble');
+const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getRegisteredPersonas } = require('./ensemble');
 
 const CONTEXT_BUDGET = Number(process.env.PROPELLERHEAD_CONTEXT_CHARS || 1200);
+const MAX_JSONL_LINE_BYTES = 4096;
 
 // Closed enum of allowed failure classification tags for Reverse IR causal chains and Pre-Mortems.
 const ALLOWED_FAILURE_CLASSES = new Set([
@@ -36,17 +38,448 @@ const CREW_PEER_FILES = Object.freeze(
   }, {})
 );
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
+const CREW_POLICY_FILE = '.crew.json';
 
 const SAFE_PATH = /^[\w.@+\/-]+$/;
+const SAFE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const COMPARTMENTS = Object.freeze(['commercial', 'cmmc', 'finsec', 'hipaa']);
+const REGULATED_COMPARTMENTS = new Set(['cmmc', 'finsec', 'hipaa']);
 
-// Patterns that must always be censored from .propellerhead.json and .rainmaker-inbox.jsonl:
+// Patterns that must always be censored from .propellerhead.json, .rainmaker-inbox.jsonl, and memory stores:
 // URLs, IPv4/IPv6 addresses, emails, internal hostnames, local absolute paths (/Users/..., /home/..., C:\...), and high-confidence tokens.
-const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|\/(?:Users|home|private|var\/folders)\/\S+|[A-Za-z]:\\\S+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,})\b)/gi;
+const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|intranet|home\.arpa|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|root)\/[^\s"'<>]*|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/gi;
+
+// Multi-view de-obfuscation constants (bounded CPU & memory, zero ReDoS).
+const MAX_DECODE_DEPTH = 3;
+const MAX_BASE64_CANDIDATES = 128;
+const MAX_BASE64_DECODED_BYTES = 4096;
+
+const INVISIBLE_CHAR_RE =
+  /[\u0000\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+
+const BASE64_SPAN_RE = /[A-Za-z0-9+/_-]{12,}={0,2}/g;
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function stripInvisibleChars(input) {
+  return String(input || '').replace(INVISIBLE_CHAR_RE, '');
+}
+
+function normalizeUnicode(input) {
+  return stripInvisibleChars(input)
+    .normalize('NFKC')
+    .replace(/[\u2215\u2044\u29F8\uFF0F]/g, '/')
+    .replace(/[\u29F5\u29F9\uFE68\uFF3C]/g, '\\')
+    .replace(/[\u2024\u3002\uFF0E\uFF61]/g, '.')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-');
+}
+
+function parseHexRange(str, start, len) {
+  if (start + len > str.length) return -1;
+  let val = 0;
+  for (let i = 0; i < len; i++) {
+    const code = str.charCodeAt(start + i);
+    let nib = -1;
+    if (code >= 48 && code <= 57) nib = code - 48;
+    else if (code >= 97 && code <= 102) nib = code - 87;
+    else if (code >= 65 && code <= 70) nib = code - 55;
+    else return -1;
+    val = (val << 4) | nib;
+  }
+  return val;
+}
+
+function collapseDoubleEscapedHexPrefixes(input) {
+  const s = String(input || '');
+  if (!s.includes('\\\\')) return s;
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 2 < s.length && s[i + 1] === '\\') {
+      const third = s[i + 2];
+      if (
+        ((third === 'u' || third === 'U') && parseHexRange(s, i + 3, 4) >= 0) ||
+        ((third === 'x' || third === 'X') && parseHexRange(s, i + 3, 2) >= 0)
+      ) {
+        out += '\\';
+        i += 2;
+        continue;
+      }
+    }
+    out += s[i];
+    i += 1;
+  }
+  return out;
+}
+
+function decodeEscapesOnce(input, decodeControlAndSlashes) {
+  const s = String(input || '');
+  if (!s.includes('\\')) return s;
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length) {
+      const next = s[i + 1];
+      if ((next === 'u' || next === 'U') && i + 6 <= s.length) {
+        const hi = parseHexRange(s, i + 2, 4);
+        if (hi >= 0) {
+          if (
+            hi >= 0xd800 &&
+            hi <= 0xdbff &&
+            i + 12 <= s.length &&
+            s[i + 6] === '\\' &&
+            (s[i + 7] === 'u' || s[i + 7] === 'U')
+          ) {
+            const lo = parseHexRange(s, i + 8, 4);
+            if (lo >= 0xdc00 && lo <= 0xdfff) {
+              const cp = 0x10000 + (((hi - 0xd800) << 10) | (lo - 0xdc00));
+              out += String.fromCodePoint(cp);
+              i += 12;
+              continue;
+            }
+          }
+          out += String.fromCharCode(hi);
+          i += 6;
+          continue;
+        }
+      }
+      if ((next === 'x' || next === 'X') && i + 4 <= s.length) {
+        const byteVal = parseHexRange(s, i + 2, 2);
+        if (byteVal >= 0) {
+          out += String.fromCharCode(byteVal);
+          i += 4;
+          continue;
+        }
+      }
+      if (next === '/') {
+        out += '/';
+        i += 2;
+        continue;
+      }
+      if (decodeControlAndSlashes) {
+        if (next === '\\') {
+          out += '\\';
+          i += 2;
+          continue;
+        }
+        if (next === '"') {
+          out += '"';
+          i += 2;
+          continue;
+        }
+        if (next === 'n') {
+          out += '\n';
+          i += 2;
+          continue;
+        }
+        if (next === 'r') {
+          out += '\r';
+          i += 2;
+          continue;
+        }
+        if (next === 't') {
+          out += '\t';
+          i += 2;
+          continue;
+        }
+      }
+    }
+    out += s[i];
+    i += 1;
+  }
+  return out;
+}
+
+function decodeJsonEscapes(input) {
+  let current = stripInvisibleChars(input);
+  for (let pass = 0; pass < MAX_DECODE_DEPTH; pass++) {
+    const next = stripInvisibleChars(decodeEscapesOnce(current, true));
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function decodePathUnicodeEscapes(input) {
+  let current = stripInvisibleChars(input);
+  for (let pass = 0; pass < MAX_DECODE_DEPTH; pass++) {
+    const pre = collapseDoubleEscapedHexPrefixes(current);
+    const next = stripInvisibleChars(decodeEscapesOnce(pre, false));
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function decodeUrlPercentOnce(input) {
+  const s = String(input || '');
+  if (!s.includes('%')) return { text: s, changed: false };
+  const rawBytes = Buffer.from(s, 'utf8');
+  const out = [];
+  let changed = false;
+  let i = 0;
+  while (i < rawBytes.length) {
+    if (rawBytes[i] === 0x25 && i + 2 < rawBytes.length) {
+      const hexStr = String.fromCharCode(rawBytes[i + 1], rawBytes[i + 2]);
+      const val = parseHexRange(hexStr, 0, 2);
+      if (val >= 0) {
+        out.push(val);
+        changed = true;
+        i += 3;
+        continue;
+      }
+    }
+    out.push(rawBytes[i]);
+    i += 1;
+  }
+  if (!changed) return { text: s, changed: false };
+  return { text: Buffer.from(out).toString('utf8'), changed: true };
+}
+
+function decodeUrlPercent(input) {
+  let current = String(input || '');
+  for (let pass = 0; pass < MAX_DECODE_DEPTH; pass++) {
+    const { text, changed } = decodeUrlPercentOnce(current);
+    if (!changed || text === current) break;
+    current = text;
+  }
+  return current;
+}
+
+function decodeBase64Bytes(token) {
+  const trimmed = String(token || '').trim();
+  if (trimmed.length < 12) return null;
+
+  const hasStd = trimmed.includes('+') || trimmed.includes('/');
+  const hasUrl = trimmed.includes('-') || trimmed.includes('_');
+  if (hasStd && hasUrl) return null;
+
+  const unpadded = trimmed.replace(/=+$/, '');
+  const padCount = trimmed.length - unpadded.length;
+  if (padCount > 2 || unpadded.includes('=')) return null;
+  if (padCount > 0 && trimmed.length % 4 !== 0) return null;
+  if (unpadded.length % 4 === 1) return null;
+
+  const estimated = Math.floor((unpadded.length * 3) / 4);
+  if (estimated === 0 || estimated > MAX_BASE64_DECODED_BYTES) return null;
+
+  const stdUnpadded = hasUrl ? unpadded.replace(/-/g, '+').replace(/_/g, '/') : unpadded;
+  if (!/^[A-Za-z0-9+/]+$/.test(stdUnpadded)) return null;
+
+  const mod = stdUnpadded.length % 4;
+  const padded = mod === 0 ? stdUnpadded : stdUnpadded + '='.repeat(4 - mod);
+  const buf = Buffer.from(padded, 'base64');
+  if (buf.length === 0 || buf.length > MAX_BASE64_DECODED_BYTES) return null;
+  return buf;
+}
+
+function decodeBase64Text(token) {
+  const raw = decodeBase64Bytes(token);
+  if (!raw) return null;
+  let text;
+  try {
+    text = UTF8_FATAL_DECODER.decode(raw);
+  } catch {
+    return null;
+  }
+  let total = 0;
+  let printable = 0;
+  let cleaned = '';
+  for (const ch of text) {
+    total += 1;
+    const cp = ch.codePointAt(0);
+    if (ch === '\t' || ch === '\n' || ch === '\r' || (cp >= 0x20 && cp !== 0x7f && !(cp >= 0x80 && cp <= 0x9f))) {
+      printable += 1;
+      cleaned += ch;
+    } else if (cp === 0) {
+      cleaned += ch;
+    } else {
+      cleaned += ' ';
+    }
+  }
+  if (total < 7 || printable * 100 < total * 85) return null;
+  return cleaned;
+}
+
+function collectBase64Subtokens(span) {
+  const out = [span];
+  if (!/[_\-/+]/.test(span)) return out;
+  for (const delim of ['_', '-', '/']) {
+    const pos = span.indexOf(delim);
+    if (pos >= 0) {
+      const suffix = span.slice(pos + 1);
+      if (suffix.length >= 12 && !out.includes(suffix)) out.push(suffix);
+    }
+    for (const part of span.split(delim)) {
+      if (part.length >= 12 && !out.includes(part)) out.push(part);
+    }
+  }
+  return out;
+}
+
+function isPureBase64Line(line) {
+  const t = String(line || '').trim();
+  if (t.length < 8) return false;
+  const unpadded = t.replace(/=+$/, '');
+  const pad = t.length - unpadded.length;
+  if (pad > 2 || !unpadded) return false;
+  return /^[A-Za-z0-9+/_-]+$/.test(unpadded);
+}
+
+function extractMultilineBase64Blocks(input) {
+  const s = String(input || '');
+  if (!s.includes('\n')) return [];
+  const blocks = [];
+  let current = '';
+  let runLines = 0;
+  const maxChars = MAX_BASE64_DECODED_BYTES * 2;
+  for (const line of s.split('\n')) {
+    const trimmed = line.trim();
+    if (isPureBase64Line(trimmed) && current.length + trimmed.length <= maxChars) {
+      current += trimmed;
+      runLines += 1;
+    } else {
+      if (runLines >= 2 && current.length >= 12) blocks.push(current);
+      current = '';
+      runLines = 0;
+    }
+  }
+  if (runLines >= 2 && current.length >= 12) blocks.push(current);
+  return blocks;
+}
+
+function extractBase64DecodedViews(input) {
+  const s = String(input || '');
+  const decodedViews = [];
+  const seenTokens = new Set();
+  const seenDecoded = new Set();
+
+  const tryCandidate = (cand) => {
+    const decoded = decodeBase64Text(cand);
+    if (!decoded) return;
+    const norm = normalizeUnicode(decodeUrlPercent(decodeJsonEscapes(decoded)));
+    if (!norm || seenDecoded.has(norm)) return;
+    seenDecoded.add(norm);
+    decodedViews.push(norm);
+
+    // One nested Base64 layer (e.g., double-encoded PAT or local path)
+    if (decodedViews.length < MAX_BASE64_CANDIDATES) {
+      BASE64_SPAN_RE.lastIndex = 0;
+      let nm;
+      while ((nm = BASE64_SPAN_RE.exec(norm)) !== null) {
+        let added = false;
+        for (const sub of collectBase64Subtokens(nm[0])) {
+          const nested = decodeBase64Text(sub);
+          if (!nested) continue;
+          const nestedNorm = normalizeUnicode(decodeUrlPercent(decodeJsonEscapes(nested)));
+          if (nestedNorm && !seenDecoded.has(nestedNorm)) {
+            seenDecoded.add(nestedNorm);
+            decodedViews.push(nestedNorm);
+            added = true;
+            break;
+          }
+        }
+        if (added || decodedViews.length >= MAX_BASE64_CANDIDATES) break;
+      }
+      BASE64_SPAN_RE.lastIndex = 0;
+    }
+  };
+
+  BASE64_SPAN_RE.lastIndex = 0;
+  let m;
+  while ((m = BASE64_SPAN_RE.exec(s)) !== null) {
+    if (seenTokens.size >= MAX_BASE64_CANDIDATES) break;
+    for (const cand of collectBase64Subtokens(m[0])) {
+      if (seenTokens.size >= MAX_BASE64_CANDIDATES) break;
+      if (seenTokens.has(cand)) continue;
+      seenTokens.add(cand);
+      tryCandidate(cand);
+    }
+  }
+  BASE64_SPAN_RE.lastIndex = 0;
+
+  for (const block of extractMultilineBase64Blocks(s)) {
+    if (seenTokens.size >= MAX_BASE64_CANDIDATES) break;
+    if (seenTokens.has(block)) continue;
+    seenTokens.add(block);
+    tryCandidate(block);
+  }
+
+  return decodedViews;
+}
+
+function buildInspectionViews(text) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const views = [];
+  const seen = new Set();
+  const pushView = (view, value) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    views.push({ view, text: value });
+  };
+
+  pushView('raw', raw);
+
+  const normalized = normalizeUnicode(raw);
+  pushView('normalized', normalized);
+
+  const pathUnescaped = normalizeUnicode(decodePathUnicodeEscapes(raw));
+  pushView('json_unescaped', pathUnescaped);
+
+  const jsonUnescaped = normalizeUnicode(decodeJsonEscapes(raw));
+  pushView('json_unescaped', jsonUnescaped);
+
+  if (jsonUnescaped.includes('%') || raw.includes('%')) {
+    const urlDecoded = normalizeUnicode(decodeUrlPercent(jsonUnescaped));
+    pushView('url_decoded', urlDecoded);
+  }
+
+  for (const b64View of extractBase64DecodedViews(raw)) {
+    pushView('base64_decoded', b64View);
+  }
+  if (jsonUnescaped !== raw) {
+    for (const b64View of extractBase64DecodedViews(jsonUnescaped)) {
+      pushView('base64_decoded', b64View);
+    }
+  }
+
+  return views;
+}
+
+function findSensitiveMatch(text) {
+  const views = buildInspectionViews(text);
+  for (const v of views) {
+    SENSITIVE_TEXT.lastIndex = 0;
+    const m = SENSITIVE_TEXT.exec(v.text);
+    SENSITIVE_TEXT.lastIndex = 0;
+    if (m) {
+      return { match: m[0], view: v.view };
+    }
+  }
+  return null;
+}
 
 function sanitizeText(value, maxLen = 200) {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(SENSITIVE_TEXT, '[redacted]')
+  let s = stripInvisibleChars(value);
+  // Decode unicode path escapes before scrubbing so obfuscated paths don't slip through sanitizers
+  if (/\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}/.test(s)) {
+    const decoded = decodePathUnicodeEscapes(s);
+    if (findSensitiveMatch(decoded)) s = decoded;
+  }
+  s = s.replace(SENSITIVE_TEXT, '[redacted]');
+  // Scrub any Base64 token whose decoded payload contains sensitive text or secrets
+  s = s.replace(BASE64_SPAN_RE, (tok) => {
+    const dec = decodeBase64Text(tok);
+    if (dec) {
+      SENSITIVE_TEXT.lastIndex = 0;
+      const hit = SENSITIVE_TEXT.test(normalizeUnicode(dec));
+      SENSITIVE_TEXT.lastIndex = 0;
+      if (hit) return '[redacted]';
+    }
+    return tok;
+  });
+  return s
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
@@ -56,11 +489,9 @@ function sanitizeText(value, maxLen = 200) {
 function sanitizeRelPath(rawPath) {
   if (typeof rawPath !== 'string') return null;
   const trimmed = rawPath.trim();
-  if (!trimmed || SENSITIVE_TEXT.test(trimmed)) {
-    SENSITIVE_TEXT.lastIndex = 0;
+  if (!trimmed || findSensitiveMatch(trimmed)) {
     return null;
   }
-  SENSITIVE_TEXT.lastIndex = 0;
   const norm = path.posix.normalize(trimmed.replace(/\\/g, '/'));
   if (!norm || norm === '.' || norm.startsWith('/') || norm.startsWith('..') || !SAFE_PATH.test(norm)) return null;
   if (/(^|\/)\.env(?:\.|$)/i.test(norm)) return null;
@@ -71,11 +502,9 @@ function sanitizeRelPath(rawPath) {
 function sanitizeBoundaryRef(rawBoundary) {
   if (typeof rawBoundary !== 'string') return '';
   const trimmed = rawBoundary.trim();
-  if (!trimmed || SENSITIVE_TEXT.test(trimmed)) {
-    SENSITIVE_TEXT.lastIndex = 0;
+  if (!trimmed || findSensitiveMatch(trimmed)) {
     return '';
   }
-  SENSITIVE_TEXT.lastIndex = 0;
   const parts = trimmed.split('->');
   const left = sanitizeRelPath(parts[0]);
   if (!left) return '';
@@ -196,7 +625,6 @@ function validateDagSlices(slices, options = {}) {
     .map(([, ids]) => ids);
 
   // Check disjoint file ownership across any two slices that can execute in parallel
-  // (i.e. same topological depth or no transitive dependency edge between them).
   const fileCollisions = [];
   const entries = [...byId.values()];
   for (let i = 0; i < entries.length; i++) {
@@ -233,7 +661,6 @@ function validateDagSlices(slices, options = {}) {
       for (const rule of rawCutline) {
         const cleanRule = String(rule || '').trim();
         if (!cleanRule) continue;
-        // Strip leading "no " / "do not build " / "skip " to match the forbidden phrase or file
         const phrase = cleanRule.toLowerCase().replace(/^(?:no|do\s+not\s+(?:build|add|include)|skip|never\s+add)\s+/i, '').trim();
         if (phrase.length >= 4 && targetText.includes(phrase)) {
           cutlineViolations.push({ sliceId: node.sliceId, cutlineItem: cleanRule });
@@ -255,8 +682,13 @@ function validateDagSlices(slices, options = {}) {
   };
 }
 
-function sanitizeDagSlices(slices, maxSlices = 32) {
+function sanitizeDagSlices(slices, maxSlices = 32, env = process.env) {
   if (!Array.isArray(slices)) return [];
+  const dynamicOwners = new Set(ALLOWED_OWNERS);
+  try {
+    for (const p of getRegisteredPersonas(env)) dynamicOwners.add(p.id);
+  } catch { /* fallback to built-in 13 */ }
+
   const out = [];
   const seenIds = new Set();
   for (const s of slices) {
@@ -272,7 +704,7 @@ function sanitizeDagSlices(slices, maxSlices = 32) {
     }
     if (files.length === 0) continue;
     const rawOwner = String(s.owner || 'neckbeard').trim().toLowerCase();
-    const owner = ALLOWED_OWNERS.has(rawOwner) ? rawOwner : 'neckbeard';
+    const owner = dynamicOwners.has(rawOwner) ? rawOwner : 'neckbeard';
     const dependsOn = Array.isArray(s.dependsOn)
       ? s.dependsOn.map((d) => sanitizeText(String(d || ''), 32).replace(/\s+/g, '-')).filter((d) => d && d !== sliceId)
       : [];
@@ -301,7 +733,6 @@ function sanitizeCausalChains(chains, maxChains = 24) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
     const rootMechanism = sanitizeText(String(c.rootMechanism || ''), 220);
     const symptomTrapRejected = sanitizeText(String(c.symptomTrapRejected || ''), 220);
-    // Reject symptom-only entries that fail to name both the root mechanism and the rejected symptom trap
     if (!rootMechanism || !symptomTrapRejected) continue;
 
     const rawClass = String(c.classification || '').trim().toLowerCase();
@@ -381,10 +812,21 @@ function sanitizeProjectConfig(cfg = {}) {
   const premortems = sanitizePremortems(cfg.premortems);
   const causalChains = sanitizeCausalChains(cfg.causalChains);
   const invariants = sanitizeInvariants(cfg.invariants);
+  const rawComp = String(cfg.compartment || '').trim().toLowerCase();
+  const compartment = COMPARTMENTS.includes(rawComp) ? rawComp : undefined;
+  const rawEnclave = typeof cfg.enclaveId === 'string' && SAFE_SLUG_RE.test(cfg.enclaveId.trim())
+    ? cfg.enclaveId.trim()
+    : undefined;
+  const rawTeam = typeof cfg.teamSlug === 'string' && SAFE_SLUG_RE.test(cfg.teamSlug.trim())
+    ? cfg.teamSlug.trim()
+    : undefined;
 
   return {
     shared: cfg.shared !== false,
     persona,
+    ...(compartment ? { compartment } : {}),
+    ...(rawEnclave ? { enclaveId: rawEnclave } : {}),
+    ...(rawTeam ? { teamSlug: rawTeam } : {}),
     activeInvariant: sanitizeText(String(cfg.activeInvariant || (invariants[0] && invariants[0].rule) || ''), 200),
     activeSlice: sanitizeText(String(cfg.activeSlice || (dagSlices[0] && `${dagSlices[0].sliceId}: ${dagSlices[0].contract}`) || ''), 200),
     dagSlices,
@@ -403,11 +845,19 @@ function checkPropellerheadJson(text) {
     return 'invalid JSON in .propellerhead.json';
   }
   const raw = String(text || '');
-  SENSITIVE_TEXT.lastIndex = 0;
-  const m = SENSITIVE_TEXT.exec(raw);
-  SENSITIVE_TEXT.lastIndex = 0;
-  if (m) {
-    return `sensitive value or absolute path/URL ("${m[0].slice(0, 24)}...") in .propellerhead.json. Store only repo-relative file paths, closed classification tags, and sanitized contracts/invariants`;
+  const sens = findSensitiveMatch(raw);
+  if (sens) {
+    const viewNote = sens.view !== 'raw' ? ` [${sens.view}]` : '';
+    return `sensitive value, secret, or absolute path/URL${viewNote} in .propellerhead.json. Store only repo-relative file paths, closed classification tags, and sanitized contracts/invariants`;
+  }
+  // Also inspect parsed string values directly (catches any valid JSON escape sequence parsed by JSON.parse)
+  const serializedParsed = JSON.stringify(parsed);
+  if (serializedParsed !== raw) {
+    const parsedSens = findSensitiveMatch(serializedParsed);
+    if (parsedSens) {
+      const viewNote = parsedSens.view !== 'raw' ? ` [${parsedSens.view}]` : '';
+      return `sensitive value, secret, or absolute path/URL${viewNote} in .propellerhead.json. Store only repo-relative file paths, closed classification tags, and sanitized contracts/invariants`;
+    }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return '.propellerhead.json must be a JSON object';
@@ -437,32 +887,55 @@ function checkPropellerheadJson(text) {
   return null;
 }
 
-// Validates any 13-Persona Crew Universe store JSON (.headhoncho.json, .rainmaker.json, .propellerhead.json, etc.)
-// or JSONL (.rainmaker-inbox.jsonl) against secrets, URLs, hostnames, IPs, emails, and absolute local paths.
+// Validates any Crew store JSON or JSONL (.rainmaker-inbox.jsonl) against secrets, URLs, hostnames,
+// IPs, emails, absolute local paths (raw, unicode-escaped, URL-encoded, Base64), and JSONL <4096B LF-only rules.
 function checkCrewStoreJson(rawText, fileName = '') {
   const s = String(rawText || '').trim();
   if (!s) return 'empty crew store file';
   if (/(?:^|[\\/])\.propellerhead\.json$/.test(String(fileName))) {
     return checkPropellerheadJson(s);
   }
-  SENSITIVE_TEXT.lastIndex = 0;
-  if (SENSITIVE_TEXT.test(s)) {
-    SENSITIVE_TEXT.lastIndex = 0;
-    return 'contains a URL, internal hostname, IP address, email, or absolute local path';
+  const sens = findSensitiveMatch(s);
+  if (sens) {
+    const viewNote = sens.view !== 'raw' ? ` [${sens.view}]` : '';
+    return `contains a secret, URL, internal hostname, IP address, email, or absolute local path${viewNote}`;
   }
-  SENSITIVE_TEXT.lastIndex = 0;
   if (String(fileName).endsWith('.jsonl')) {
+    if (String(rawText || '').includes('\r')) {
+      return 'JSONL file must use LF-only line endings (CR/CRLF forbidden)';
+    }
     const lines = s.split('\n').map((l) => l.trim()).filter(Boolean);
     for (let i = 0; i < lines.length; i++) {
+      const lineBytes = Buffer.byteLength(lines[i], 'utf8');
+      if (lineBytes >= MAX_JSONL_LINE_BYTES) {
+        return `JSONL line ${i + 1} exceeds strict < ${MAX_JSONL_LINE_BYTES} UTF-8 byte limit (${lineBytes} bytes)`;
+      }
       let row;
       try { row = JSON.parse(lines[i]); } catch { return `invalid JSONL on line ${i + 1}`; }
       if (!row || typeof row !== 'object' || Array.isArray(row)) return `line ${i + 1} must be a JSON object`;
+      if (findSensitiveMatch(JSON.stringify(row))) {
+        return `line ${i + 1} contains a secret, URL, internal hostname, IP address, email, or absolute local path`;
+      }
     }
     return null;
   }
   let parsed;
   try { parsed = JSON.parse(s); } catch { return 'invalid JSON'; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'root must be a JSON object';
+  if (findSensitiveMatch(JSON.stringify(parsed))) {
+    return 'contains a secret, URL, internal hostname, IP address, email, or absolute local path';
+  }
+  return null;
+}
+
+function readCrewPolicy(root = process.cwd()) {
+  const fp = path.join(root, CREW_POLICY_FILE);
+  try {
+    if (fs.existsSync(fp)) {
+      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    }
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -521,6 +994,9 @@ function writeProjectConfig(root = process.cwd(), patch = {}, env = process.env)
   const merged = sanitizeProjectConfig({
     shared: patch.shared !== undefined ? patch.shared : existing.shared,
     persona: patch.persona !== undefined ? patch.persona : existing.persona,
+    compartment: patch.compartment !== undefined ? patch.compartment : existing.compartment,
+    enclaveId: patch.enclaveId !== undefined ? patch.enclaveId : existing.enclaveId,
+    teamSlug: patch.teamSlug !== undefined ? patch.teamSlug : existing.teamSlug,
     activeInvariant: patch.activeInvariant !== undefined ? patch.activeInvariant : existing.activeInvariant,
     activeSlice: patch.activeSlice !== undefined ? patch.activeSlice : existing.activeSlice,
     dagSlices: patch.dagSlices !== undefined ? patch.dagSlices : existing.dagSlices,
@@ -588,7 +1064,6 @@ function computeBlastRadius(root = process.cwd(), targetModuleOrFile = '') {
     reverseAdj.get(to).add(from);
   }
 
-  // BFS upstream and downstream from targetMod (or across all flows if no specific target)
   const upstreamModules = [];
   const downstreamModules = [];
 
@@ -755,10 +1230,19 @@ function formatVibesIncidentContext(root = process.cwd()) {
   return `VIBES (.ai-audit/): active · TRACE incidents ${v.totalIncidents} (${v.resolvedIncidents} resolved${openList ? ` · open: ${openList}` : ''}) · EVOLVE decisions ${v.evolveDecisions}`;
 }
 
-// Reads sibling 13-Persona Crew Universe stores (.headhoncho.json, .rainmaker.json, .neckbeard.json, etc., plus .rainmaker-inbox.jsonl) when present.
-function readCrewPeerStores(root = process.cwd()) {
+// Reads sibling Crew Universe stores (built-in 12 + any dynamically registered personas) plus .rainmaker-inbox.jsonl.
+function readCrewPeerStores(root = process.cwd(), env = process.env) {
   const peers = {};
-  for (const [key, relFile] of Object.entries(CREW_PEER_FILES)) {
+  const peerFiles = { ...CREW_PEER_FILES };
+  try {
+    for (const p of getRegisteredPersonas(env)) {
+      if (p.id !== 'propellerhead' && p.storeFile) {
+        peerFiles[p.id] = p.storeFile;
+      }
+    }
+  } catch { /* fallback */ }
+
+  for (const [key, relFile] of Object.entries(peerFiles)) {
     const fp = path.join(root, relFile);
     if (!fs.existsSync(fp)) continue;
     try {
@@ -784,8 +1268,8 @@ function readCrewPeerStores(root = process.cwd()) {
   return { peers, inboxPending };
 }
 
-function formatCrewContext(root = process.cwd()) {
-  const { peers, inboxPending } = readCrewPeerStores(root);
+function formatCrewContext(root = process.cwd(), env = process.env) {
+  const { peers, inboxPending } = readCrewPeerStores(root, env);
   const parts = [];
   if (peers.headhoncho) {
     const hh = peers.headhoncho;
@@ -859,11 +1343,18 @@ function formatCrewContext(root = process.cwd()) {
     const status = sanitizeText(String(dm.pipelineStatus || dm.status || dm.activeCampaign || 'armed'), 28);
     parts.push(`DealMaker(Quinn): ${status}`);
   }
+  // Surface any dynamically registered 14th..Nth peers (e.g., DomainCraft packs)
+  const coreKeys = new Set(CREW_PIPELINE_ORDER);
+  for (const [key, data] of Object.entries(peers)) {
+    if (coreKeys.has(key)) continue;
+    const status = sanitizeText(String((data && (data.status || data.activeOutcome)) || 'armed'), 24);
+    parts.push(`${key}: ${status}`);
+  }
   if (parts.length === 0) return '';
   return `Crew Peers [active] ${parts.join(' | ')}`;
 }
 
-// Appends a strictly censored finding/variant-cluster/hazard from PropellerHead to .rainmaker-inbox.jsonl.
+// Appends a strictly censored (<4096B, LF-only) finding/variant-cluster/hazard from PropellerHead to .rainmaker-inbox.jsonl.
 function appendCrewInboxProposal(root = process.cwd(), proposal = {}) {
   const cleanSummary = sanitizeText(String(proposal.summary || proposal.title || ''), 160);
   if (!cleanSummary) return null;
@@ -880,8 +1371,12 @@ function appendCrewInboxProposal(root = process.cwd(), proposal = {}) {
     summary: cleanSummary,
     status: 'pending',
   };
+  const line = JSON.stringify(record).replace(/[\r\n]+/g, ' ');
+  if (Buffer.byteLength(line, 'utf8') >= MAX_JSONL_LINE_BYTES) {
+    throw new Error(`Inbox record exceeds strict < ${MAX_JSONL_LINE_BYTES} UTF-8 byte limit`);
+  }
   const fp = path.join(root, RAINMAKER_INBOX_FILE);
-  fs.appendFileSync(fp, JSON.stringify(record) + '\n', 'utf8');
+  fs.appendFileSync(fp, line + '\n', 'utf8');
   return record;
 }
 
@@ -908,7 +1403,7 @@ function formatProjectContext(root = process.cwd(), env = process.env, options =
       lines.push(`Post-Mortem & Invariants [${cfg.invariants.length} invariant(s) · ${cfg.causalChains.length} post-mortem chain(s) · ${cfg.premortems.length} pre-mortem(s)]${banned ? ` · Banned traps: ${banned}` : ''}`);
     }
   } else {
-    lines.push('PropellerHead Store: uninitialized (use /propellerhead slice, /propellerhead invariant, /propellerhead-decomp, or /propellerhead-postmortem to persist to .propellerhead.json)');
+    lines.push('PropellerHead Store: uninitialized (/propellerhead slice|invariant|decomp|postmortem)');
   }
 
   const blast = computeBlastRadius(root);
@@ -919,7 +1414,7 @@ function formatProjectContext(root = process.cwd(), env = process.env, options =
   }
 
   if (options.includeCrew !== false) {
-    const crewLine = formatCrewContext(root);
+    const crewLine = formatCrewContext(root, env);
     if (crewLine) lines.push(crewLine);
   }
 
@@ -964,7 +1459,21 @@ module.exports = {
   ALLOWED_OWNERS,
   CREW_PEER_FILES,
   RAINMAKER_INBOX_FILE,
+  CREW_POLICY_FILE,
+  MAX_JSONL_LINE_BYTES,
+  SAFE_SLUG_RE,
+  COMPARTMENTS,
+  REGULATED_COMPARTMENTS,
   SENSITIVE_TEXT,
+  stripInvisibleChars,
+  normalizeUnicode,
+  decodeJsonEscapes,
+  decodePathUnicodeEscapes,
+  decodeUrlPercent,
+  decodeBase64Text,
+  extractBase64DecodedViews,
+  buildInspectionViews,
+  findSensitiveMatch,
   sanitizeText,
   sanitizeRelPath,
   sanitizeBoundaryRef,
@@ -976,6 +1485,7 @@ module.exports = {
   sanitizeProjectConfig,
   checkPropellerheadJson,
   checkCrewStoreJson,
+  readCrewPolicy,
   localProjectFile,
   sharedProjectFile,
   readProjectConfig,

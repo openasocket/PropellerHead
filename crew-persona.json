@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "id": "propellerhead",
+  "handle": "PropellerHead",
+  "version": "0.1.0",
+  "kind": "universal",
+  "squad": "build",
+  "pipelinePriority": 30,
+  "storeFile": ".propellerhead.json",
+  "wireEnvelope": "[PROPELLERHEAD-DAG]",
+  "alterEgos": [
+    {
+      "id": "danny",
+      "name": "Decomp Danny"
+    },
+    {
+      "id": "dani",
+      "name": "Decomp Dani"
+    }
+  ],
+  "themePosture": "dual-adaptive",
+  "gates": [
+    "Atomic",
+    "Root-Proven",
+    "Immunized"
+  ],
+  "pushbackDomain": "Overlapping file ownership in parallel slices, downstream symptom patches without root-cause invariant, missing pre-mortem guards",
+  "skills": [
+    "propellerhead",
+    "propellerhead-decomp",
+    "propellerhead-premortem",
+    "propellerhead-postmortem",
+    "propellerhead-gain",
+    "propellerhead-memory"
+  ],
+  "memoryNamespace": "memory/agents/propellerhead",
+  "enclaveAware": true,
+  "installerScript": "scripts/install-all.js"
+}

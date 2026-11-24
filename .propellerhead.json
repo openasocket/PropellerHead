@@ -138,6 +138,12 @@
       "module": "hooks",
       "rule": "CREW_PIPELINE_ORDER and CREW_STORE_FILES in hooks/ensemble.js are the single canonical 13-persona source of truth; hooks/guard.js and hooks/decomp.js must derive store patterns, peer maps, and allowed owners from it.",
       "testFile": "test/hooks.test.js"
+    },
+    {
+      "id": "INV-04",
+      "module": "hooks",
+      "rule": "Dynamic persona descriptors under $CREW_CONFIG_DIR/registry/personas/*.json enforce symlink/size/id/storeFile anti-hijack invariants and non-core priority clamping (>=200), and hooks/guard.js blocks all 5 hostile vectors (aiM, aiU, sib, uEs, b64) plus .crew.json.",
+      "testFile": "test/hooks.test.js"
     }
   ]
 }

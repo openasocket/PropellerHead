@@ -1,6 +1,7 @@
 'use strict';
-// SubagentStart: inject active PropellerHead ruleset (adapted for Singleton vs. Multi-Peer Ensemble coexistence),
-// active slice contract, banned symptom traps, permanent invariants, and Crew peer summary into child subagents.
+// SubagentStart: inject active PropellerHead ruleset (adapted for Singleton vs. Dynamic Multi-Peer Ensemble),
+// active slice contract, banned symptom traps, permanent invariants, Crew peer summary, and compact
+// $CREW_CONFIG_DIR 3-Tier Memory digest (when non-empty) into child subagents.
 // PROPELLERHEAD_SUBAGENTS=0 turns this off.
 
 const {
@@ -13,6 +14,7 @@ const {
   formatEnsembleRules,
 } = require('./lib');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
+const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
 
 (async () => {
   if (process.env.PROPELLERHEAD_SUBAGENTS === '0') return;
@@ -34,6 +36,11 @@ const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = 
   try {
     const vibes = formatVibesIncidentContext(cwd);
     if (vibes) text += '\n\n' + vibes;
+  } catch { /* best-effort */ }
+
+  try {
+    const mem = formatCompactMemoryDigest(cwd, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
+    if (mem) text += '\n\n' + mem;
   } catch { /* best-effort */ }
 
   emitContext('SubagentStart', text);

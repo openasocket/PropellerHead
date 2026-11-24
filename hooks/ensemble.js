@@ -1,23 +1,43 @@
 'use strict';
-// 13-Persona Universal Crew Singleton vs. Multi-Peer Ensemble Coexistence (`hooks/ensemble.js`)
+// Dynamic Self-Describing Crew Ensemble Discovery (`hooks/ensemble.js`, Crew/docs/11 §4.1 & §4.5)
 //
-// 1. Singleton / Solo Persona (1 persona detected, or CREW_SOLO_PERSONA=propellerhead):
-//    - Emits the full solo PropellerHead ruleset and mandatory 3-line footer unchanged.
-// 2. Multi-Peer Ensemble (2+ Crew personas detected across any of the 8 harness plugin roots
-//    or repo-local `.{id}.json` stores):
-//    - Elects a single deterministic Ensemble Leader using the exact 13-persona
-//      `CREW_PIPELINE_ORDER` from Crew/docs/11 §4.1:
-//      headhoncho -> rainmaker -> propellerhead -> neckbeard -> hipster -> edgelord ->
-//      infrasmith -> storyteller -> cloutchaser -> userchamp -> redline -> measureup -> dealmaker
-//    - Adapts "End every reply with ..." to domain-routed Ensemble mode so active
-//      personas never stack competing reply footers at once.
-//    - Gates the `[Crew Universe Ensemble Active: ...]` banner and shared
-//      `Crew Peers [active]` summary to `isEnsembleLeader === true` so each is
-//      emitted once per session.
+// 1. Built-in 13-Persona Fallback Map (headhoncho:10 .. dealmaker:130):
+//    headhoncho -> rainmaker -> propellerhead -> neckbeard -> hipster -> edgelord ->
+//    infrasmith -> storyteller -> cloutchaser -> userchamp -> redline -> measureup -> dealmaker
+// 2. Dynamic Drop-In Registry Discovery (`$CREW_CONFIG_DIR/registry/personas/*.json`):
+//    - Merges all valid drop-in persona descriptors with the 13-persona fallback map.
+//    - Enforces ALL anti-hijack invariants on load:
+//        * Reject symlinks (`lstatSync().isSymbolicLink()`) on registry dir & descriptor files
+//        * Reject oversized files (> 32768 bytes)
+//        * Reject secrets, URLs, IPs, emails, or absolute local paths inside descriptors
+//        * Reject invalid JSON or non-object roots
+//        * Reject invalid `id` (!/^[a-z][a-z0-9-]{1,47}$/)
+//        * Reject any `storeFile !== "." + id + ".json"` (forbids .crew.json / .ai-audit spoofing)
+//        * Clamp any non-core/unsigned descriptor (`kind !== "universal"` or `id` outside official
+//          13 core IDs) whose `pipelinePriority < 200` to `200`
+//        * Never allow a core ID descriptor to lower its priority below its official core band
+//    - Sorts deterministically by `(pipelinePriority ASC, id ASC)` and computes
+//      `installedPeers`, `leaderId`, `isEnsembleLeader`, and dynamic peer order for ANY N personas.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+const CORE_PERSONA_PRIORITIES = Object.freeze({
+  headhoncho: 10,
+  rainmaker: 20,
+  propellerhead: 30,
+  neckbeard: 40,
+  hipster: 50,
+  edgelord: 60,
+  infrasmith: 70,
+  storyteller: 80,
+  cloutchaser: 90,
+  userchamp: 100,
+  redline: 110,
+  measureup: 120,
+  dealmaker: 130,
+});
 
 const CREW_PIPELINE_ORDER = [
   'headhoncho',
@@ -42,8 +62,24 @@ const CREW_STORE_FILES = Object.freeze(
   }, {})
 );
 
+const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
+const MAX_PERSONA_DESCRIPTOR_BYTES = 32768;
+const MIN_NONCORE_PRIORITY = 200;
+
+// Reject secrets, URLs, IPs, emails, or absolute local paths inside registry descriptors.
+const DESCRIPTOR_FORBIDDEN_RE =
+  /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|etc|root)\/[^\s"'<>]*|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/i;
+
 function getHomeDir(env = process.env) {
   return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
+}
+
+function resolveCrewConfigDir(env = process.env) {
+  const safeEnv = env || process.env;
+  if (safeEnv.CREW_CONFIG_DIR && String(safeEnv.CREW_CONFIG_DIR).trim()) {
+    return path.resolve(String(safeEnv.CREW_CONFIG_DIR).trim());
+  }
+  return path.join(getHomeDir(safeEnv), '.config', 'crew');
 }
 
 function safeExists(targetPath) {
@@ -63,17 +99,230 @@ function safeReadDirLower(dirPath) {
   }
 }
 
+function comparePersonas(a, b) {
+  if (a.pipelinePriority !== b.pipelinePriority) {
+    return a.pipelinePriority - b.pipelinePriority;
+  }
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
+}
+
+function decodeSimpleEscapes(raw) {
+  return String(raw || '')
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\\//g, '/');
+}
+
+function hasForbiddenDescriptorText(raw) {
+  const s = String(raw || '');
+  if (DESCRIPTOR_FORBIDDEN_RE.test(s)) return true;
+  if (s.includes('\\')) {
+    const unescaped = decodeSimpleEscapes(s);
+    if (unescaped !== s && DESCRIPTOR_FORBIDDEN_RE.test(unescaped)) return true;
+  }
+  return false;
+}
+
+// Validate & normalize a single drop-in persona descriptor enforcing all §4.5 anti-hijack invariants.
+// Returns `{ ok: true, descriptor }` or `{ ok: false, reason }`.
+function validatePersonaDescriptor(parsed, rawText = '') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'descriptor root must be a JSON object' };
+  }
+  if (rawText && Buffer.byteLength(rawText, 'utf8') > MAX_PERSONA_DESCRIPTOR_BYTES) {
+    return { ok: false, reason: `descriptor exceeds ${MAX_PERSONA_DESCRIPTOR_BYTES} bytes` };
+  }
+  const inspectText = rawText || JSON.stringify(parsed);
+  if (hasForbiddenDescriptorText(inspectText)) {
+    return { ok: false, reason: 'descriptor contains forbidden secret, URL, IP, email, or local path' };
+  }
+
+  const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+  if (!PERSONA_ID_RE.test(id)) {
+    return { ok: false, reason: `invalid persona id "${id}"` };
+  }
+
+  const expectedStoreFile = `.${id}.json`;
+  if (typeof parsed.storeFile !== 'string' || parsed.storeFile !== expectedStoreFile) {
+    return {
+      ok: false,
+      reason: `storeFile "${String(parsed.storeFile || '')}" must strictly equal "${expectedStoreFile}"`,
+    };
+  }
+
+  const kind = typeof parsed.kind === 'string' ? parsed.kind.trim().toLowerCase() : 'domaincraft';
+  const isOfficialCore =
+    Object.prototype.hasOwnProperty.call(CORE_PERSONA_PRIORITIES, id) && kind === 'universal';
+
+  const rawPriority = Number(parsed.pipelinePriority);
+  let pipelinePriority;
+  let priorityClamped = false;
+
+  if (isOfficialCore) {
+    const coreFloor = CORE_PERSONA_PRIORITIES[id];
+    pipelinePriority = Number.isFinite(rawPriority)
+      ? Math.max(coreFloor, Math.floor(rawPriority))
+      : coreFloor;
+    if (Number.isFinite(rawPriority) && Math.floor(rawPriority) < coreFloor) {
+      priorityClamped = true;
+    }
+  } else {
+    const candidate = Number.isFinite(rawPriority) ? Math.floor(rawPriority) : MIN_NONCORE_PRIORITY;
+    if (candidate < MIN_NONCORE_PRIORITY) {
+      pipelinePriority = MIN_NONCORE_PRIORITY;
+      priorityClamped = true;
+    } else {
+      pipelinePriority = candidate;
+    }
+  }
+
+  return {
+    ok: true,
+    descriptor: {
+      schemaVersion: Number(parsed.schemaVersion) || 1,
+      id,
+      handle: typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle.trim() : id,
+      version: typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.1.0',
+      kind: kind || 'domaincraft',
+      squad: typeof parsed.squad === 'string' && parsed.squad.trim() ? parsed.squad.trim() : 'domaincraft',
+      pipelinePriority,
+      priorityClamped,
+      storeFile: expectedStoreFile,
+      wireEnvelope: typeof parsed.wireEnvelope === 'string' ? parsed.wireEnvelope.trim() : '',
+      memoryNamespace:
+        typeof parsed.memoryNamespace === 'string' && parsed.memoryNamespace.trim()
+          ? parsed.memoryNamespace.trim()
+          : `memory/agents/${id}`,
+      enclaveAware: parsed.enclaveAware !== false,
+      fromRegistry: true,
+    },
+  };
+}
+
+// Reads and validates all drop-in persona descriptors in `$CREW_CONFIG_DIR/registry/personas/*.json`.
+// Enforces symlink rejection, 32 KiB cap, strict id/storeFile validation, and non-core priority clamping.
+function loadRegistryPersonas(env = process.env) {
+  const safeEnv = env || process.env;
+  const crewDir = resolveCrewConfigDir(safeEnv);
+  const registryDir = path.join(crewDir, 'registry');
+  const personasDir = path.join(registryDir, 'personas');
+  const loaded = new Map();
+
+  try {
+    if (!fs.existsSync(personasDir)) return loaded;
+    if (fs.lstatSync(registryDir).isSymbolicLink()) return loaded;
+    const dirStat = fs.lstatSync(personasDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return loaded;
+
+    const entries = fs.readdirSync(personasDir);
+    for (const entry of entries) {
+      if (!entry.endsWith('.json')) continue;
+      const fullPath = path.join(personasDir, entry);
+      let st;
+      try {
+        st = fs.lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      if (st.size > MAX_PERSONA_DESCRIPTOR_BYTES) continue;
+
+      let raw;
+      try {
+        raw = fs.readFileSync(fullPath, 'utf8');
+      } catch {
+        continue;
+      }
+      if (Buffer.byteLength(raw, 'utf8') > MAX_PERSONA_DESCRIPTOR_BYTES) continue;
+
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+
+      const check = validatePersonaDescriptor(parsed, raw);
+      if (!check.ok) continue;
+
+      const desc = check.descriptor;
+      // Prevent a bogus file from overwriting an already-valid entry with a lower priority
+      const existing = loaded.get(desc.id);
+      if (!existing || entry === `${desc.id}.json`) {
+        loaded.set(desc.id, desc);
+      }
+    }
+  } catch {
+    /* fail closed: return whatever valid descriptors loaded */
+  }
+
+  return loaded;
+}
+
+// Merges valid `$CREW_CONFIG_DIR/registry/personas/*.json` descriptors with the built-in 13-persona
+// fallback map and returns a deterministically sorted array by `(pipelinePriority ASC, id ASC)`.
+function getRegisteredPersonas(env = process.env) {
+  const byId = new Map();
+
+  for (const id of CREW_PIPELINE_ORDER) {
+    byId.set(id, {
+      schemaVersion: 1,
+      id,
+      handle: id,
+      version: '0.1.0',
+      kind: 'universal',
+      squad: 'universal',
+      pipelinePriority: CORE_PERSONA_PRIORITIES[id],
+      priorityClamped: false,
+      storeFile: `.${id}.json`,
+      wireEnvelope: '',
+      memoryNamespace: `memory/agents/${id}`,
+      enclaveAware: true,
+      fromRegistry: false,
+    });
+  }
+
+  const registryMap = loadRegistryPersonas(env);
+  for (const [id, desc] of registryMap.entries()) {
+    byId.set(id, desc);
+  }
+
+  return Array.from(byId.values()).sort(comparePersonas);
+}
+
+// Dynamically collects every OTHER registered persona's `storeFile` (registry merged with 13-persona fallback).
+function getSiblingStoreFiles(selfId = 'propellerhead', env = process.env) {
+  const normalizedSelf = String(selfId || 'propellerhead').toLowerCase().trim();
+  const personas = getRegisteredPersonas(env);
+  const out = [];
+  for (const p of personas) {
+    if (p.id !== normalizedSelf && p.storeFile) {
+      out.push(p.storeFile);
+    }
+  }
+  return out;
+}
+
 function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env = process.env) {
   const safeEnv = env || process.env;
   const normalizedSelf = String(selfId || '').toLowerCase().trim();
+
+  const catalog = getRegisteredPersonas(safeEnv);
+  const catalogById = new Map(catalog.map((p) => [p.id, p]));
+  const peerOrder = catalog.map((p) => p.id);
 
   if (
     safeEnv.CREW_SOLO_PERSONA &&
     String(safeEnv.CREW_SOLO_PERSONA).toLowerCase().trim() === normalizedSelf
   ) {
+    const selfDesc = catalogById.get(normalizedSelf);
     return {
       selfId: normalizedSelf,
       installedPeers: normalizedSelf ? [normalizedSelf] : [],
+      peerOrder,
+      peers: selfDesc ? [selfDesc] : [],
       isEnsemble: false,
       isEnsembleLeader: true,
       leaderId: normalizedSelf,
@@ -101,7 +350,7 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
   );
 
   const detected = new Set();
-  if (CREW_PIPELINE_ORDER.includes(normalizedSelf)) {
+  if (normalizedSelf && catalogById.has(normalizedSelf)) {
     detected.add(normalizedSelf);
   }
 
@@ -122,15 +371,23 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
   const copilotInstalledEntries = safeReadDirLower(path.join(copilotRoot, 'installed-plugins'));
   const copilotPluginsEntries = safeReadDirLower(path.join(copilotRoot, 'plugins'));
 
-  for (const id of CREW_PIPELINE_ORDER) {
+  for (const persona of catalog) {
+    const id = persona.id;
+    const claudeExplicitlyDisabled = Boolean(
+      claudeEnabled && claudeEnabled[`${id}@${id}`] === false
+    );
+
+    // 0. Dynamic drop-in presence registry ($CREW_CONFIG_DIR/registry/personas/<id>.json)
+    if (persona.fromRegistry && !claudeExplicitlyDisabled) {
+      detected.add(id);
+      continue;
+    }
+
     // 1. Claude Code (.claude)
     if (claudeEnabled && claudeEnabled[`${id}@${id}`] === true) {
       detected.add(id);
       continue;
     }
-    const claudeExplicitlyDisabled = Boolean(
-      claudeEnabled && claudeEnabled[`${id}@${id}`] === false
-    );
     if (
       !claudeExplicitlyDisabled &&
       (safeExists(path.join(claudeRoot, 'plugins', 'marketplaces', id)) ||
@@ -217,12 +474,13 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
     }
 
     // 9. Repo-local single-owner store (.{id}.json)
-    if (cwd && safeExists(path.join(cwd, CREW_STORE_FILES[id]))) {
+    if (cwd && safeExists(path.join(cwd, persona.storeFile))) {
       detected.add(id);
     }
   }
 
-  const installedPeers = CREW_PIPELINE_ORDER.filter((id) => detected.has(id));
+  const installedDescriptors = catalog.filter((p) => detected.has(p.id));
+  const installedPeers = installedDescriptors.map((p) => p.id);
   const leaderId = installedPeers[0] || normalizedSelf;
   const isEnsemble = installedPeers.length >= 2;
   const isEnsembleLeader = leaderId === normalizedSelf;
@@ -230,6 +488,8 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
   return {
     selfId: normalizedSelf,
     installedPeers,
+    peerOrder,
+    peers: installedDescriptors,
     isEnsemble,
     isEnsembleLeader,
     leaderId,
@@ -261,9 +521,18 @@ function formatEnsembleRules(rawRulesText, ensembleInfo) {
 }
 
 module.exports = {
+  CORE_PERSONA_PRIORITIES,
   CREW_PIPELINE_ORDER,
   CREW_STORE_FILES,
+  PERSONA_ID_RE,
+  MAX_PERSONA_DESCRIPTOR_BYTES,
+  MIN_NONCORE_PRIORITY,
   getHomeDir,
+  resolveCrewConfigDir,
+  validatePersonaDescriptor,
+  loadRegistryPersonas,
+  getRegisteredPersonas,
+  getSiblingStoreFiles,
   detectCrewEnsemble,
   formatEnsembleRules,
 };
