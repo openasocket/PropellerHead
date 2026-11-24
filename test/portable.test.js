@@ -107,6 +107,16 @@ test('core ruleset parity, line limits, required phrases, and forbidden terms', 
     '.propellerhead.json',
     '.rainmaker-inbox.jsonl',
     '[PROPELLERHEAD-SPEC id=...]',
+    'filesInScope',
+    'filesOutOfScope',
+    'doneWhenCommand',
+    'budget',
+    'reviewer',
+    'cross-model-family',
+    'CREW_PORT_BASE',
+    'CREW_DB_PATH',
+    'CREW_TMP_DIR',
+    'INV-LLM-07',
   ];
 
   for (const phrase of requiredPhrases) {
@@ -138,11 +148,34 @@ test('branch skills, subagents, and copilot instructions content', () => {
   assert.match(decomp, /Dependency DAG of Atomic Slices/);
   assert.match(decomp, /100% disjoint `files` arrays/);
   assert.ok(decomp.includes('[PROPELLERHEAD-SPEC'));
+  for (const term of [
+    'goal',
+    'filesInScope',
+    'filesOutOfScope',
+    'doneWhenCommand',
+    'budget',
+    'reviewer',
+    'cross-model-family',
+    'CREW_PORT_BASE',
+    'CREW_DB_PATH',
+    'CREW_TMP_DIR',
+    'INV-LLM-07',
+  ]) {
+    assert.ok(decomp.includes(term), `skills/propellerhead-decomp/SKILL.md missing: ${term}`);
+  }
+  assert.match(decomp, /context is passed, never assumed/i);
+  assert.match(decomp, />\s*20 min/);
+  assert.match(decomp, /3.*review rounds/i);
 
   const premortem = readText('skills/propellerhead-premortem/SKILL.md');
   assert.match(premortem, /state-race/);
   assert.match(premortem, /budget-truncation/);
   assert.match(premortem, /symptom-mask/);
+  for (const term of ['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR', 'INV-LLM-07', 'doneWhenCommand']) {
+    assert.ok(premortem.includes(term), `skills/propellerhead-premortem/SKILL.md missing: ${term}`);
+  }
+  assert.match(premortem, />\s*20 min/);
+  assert.match(premortem, /3.*review rounds/i);
 
   const postmortem = readText('skills/propellerhead-postmortem/SKILL.md');
   assert.match(postmortem, /Post-Mortem Analysis/);

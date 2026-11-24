@@ -1326,3 +1326,128 @@ test('§4.3 unified $CREW_CONFIG_DIR 3-Tier Memory, enclave wall, anti-poisoning
   assert.strictEqual(unpinMemory('preferences', pref.id, { root: dir, env }).pinned, false);
   assert.strictEqual(forgetMemory('preferences', pref.id, { root: dir, env }).removed, true);
 });
+
+test('6-field zero-assumption brief validation, filesOutOfScope overlap guard, worktree isolation, and repo store integrity', () => {
+  // 1. Valid 6-field brief slices using filesInScope + filesOutOfScope + doneWhenCommand + budget + reviewer + worktreeIsolation
+  const sixFieldSlices = sanitizeDagSlices([
+    {
+      sliceId: 'SLICE-A',
+      parentTaskId: 'OP-01',
+      owner: 'neckbeard',
+      module: 'hooks',
+      goal: 'Isolate test server ports via CREW_PORT_BASE',
+      filesInScope: ['hooks/decomp.js'],
+      filesOutOfScope: ['hooks/guard.js', '.crew.json'],
+      doneWhenCommand: 'CREW_PORT_BASE=15020 node --test test/hooks.test.js',
+      budget: '$1.25 / 15m',
+      reviewer: 'edgelord (cross-model-family)',
+      worktreeIsolation: ['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR', 'UNEXPECTED_ENV'],
+      dependsOn: [],
+      contract: 'Validate filesInScope/filesOutOfScope disjointness',
+    },
+    {
+      sliceId: 'SLICE-B',
+      parentTaskId: 'OP-01',
+      owner: 'hipster',
+      module: 'skills',
+      goal: 'Document 6-field brief and INV-LLM-07 circuit breaker',
+      filesInScope: ['skills/propellerhead-decomp/SKILL.md'],
+      filesOutOfScope: ['hooks/decomp.js'],
+      doneWhenCommand: 'node --test test/portable.test.js',
+      budget: '$0.80 / 10m',
+      reviewer: 'neckbeard-reviewer (cross-model-family)',
+      worktreeIsolation: true,
+      dependsOn: [],
+      contract: 'Keep AGENTS.md <= 110 lines and skills in sync',
+    },
+  ]);
+
+  assert.strictEqual(sixFieldSlices.length, 2);
+  assert.deepStrictEqual(sixFieldSlices[0].files, ['hooks/decomp.js']);
+  assert.deepStrictEqual(sixFieldSlices[0].filesInScope, ['hooks/decomp.js']);
+  assert.deepStrictEqual(sixFieldSlices[0].filesOutOfScope, ['hooks/guard.js', '.crew.json']);
+  assert.strictEqual(sixFieldSlices[0].goal, 'Isolate test server ports via CREW_PORT_BASE');
+  assert.strictEqual(sixFieldSlices[0].doneWhenCommand, 'CREW_PORT_BASE=15020 node --test test/hooks.test.js');
+  assert.strictEqual(sixFieldSlices[0].budget, '$1.25 / 15m');
+  assert.strictEqual(sixFieldSlices[0].reviewer, 'edgelord (cross-model-family)');
+  assert.deepStrictEqual(sixFieldSlices[0].worktreeIsolation, ['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR']);
+  assert.strictEqual(sixFieldSlices[1].worktreeIsolation, true);
+
+  const okDag = validateDagSlices(sixFieldSlices);
+  assert.strictEqual(okDag.valid, true);
+  assert.strictEqual(okDag.fileCollisions.length, 0);
+  assert.strictEqual(okDag.scopeOverlaps.length, 0);
+
+  // 2. Parallel collision detection works on filesInScope even without legacy files field
+  const parallelFilesInScopeCollision = validateDagSlices([
+    { sliceId: 'S1', filesInScope: ['hooks/decomp.js'], dependsOn: [] },
+    { sliceId: 'S2', filesInScope: ['hooks/decomp.js'], dependsOn: [] },
+  ]);
+  assert.strictEqual(parallelFilesInScopeCollision.valid, false);
+  assert.strictEqual(parallelFilesInScopeCollision.fileCollisions.length, 1);
+
+  // 3. Self-contradictory filesInScope vs filesOutOfScope (exact match AND directory prefix) fails validation and PreToolUse guard
+  const overlappingSlices = [
+    {
+      sliceId: 'SLICE-OVERLAP',
+      filesInScope: ['hooks/guard.js'],
+      filesOutOfScope: ['hooks'],
+      dependsOn: [],
+      goal: 'Attempt forbidden touch',
+      doneWhenCommand: 'npm test',
+      budget: '$1.00 / 10m',
+      reviewer: 'edgelord',
+    },
+  ];
+  const overlapRes = validateDagSlices(overlappingSlices);
+  assert.strictEqual(overlapRes.valid, false);
+  assert.strictEqual(overlapRes.scopeOverlaps.length, 1);
+  assert.strictEqual(overlapRes.scopeOverlaps[0].sliceId, 'SLICE-OVERLAP');
+  assert.strictEqual(overlapRes.scopeOverlaps[0].file, 'hooks/guard.js');
+  assert.strictEqual(overlapRes.scopeOverlaps[0].forbiddenPath, 'hooks');
+
+  assert.match(
+    check('Write', { file_path: '.propellerhead.json', content: JSON.stringify({ shared: true, dagSlices: overlappingSlices }) }, 'full'),
+    /filesInScope\/filesOutOfScope overlap/
+  );
+
+  // 4. Sensitive local path inside doneWhenCommand is redacted by sanitizeDagSlices and blocked by guard.js
+  const leakPath = '/' + 'Users/alice/secret-db.sqlite';
+  const sanitizedLeak = sanitizeDagSlices([
+    {
+      sliceId: 'SLICE-LEAK',
+      filesInScope: ['hooks/decomp.js'],
+      doneWhenCommand: `CREW_DB_PATH=${leakPath} npm test`,
+      goal: 'Run test against https://internal.corp/api',
+      dependsOn: [],
+    },
+  ]);
+  assert.ok(!sanitizedLeak[0].doneWhenCommand.includes('alice'));
+  assert.ok(!sanitizedLeak[0].goal.includes('https://'));
+  assert.match(
+    check('Write', {
+      file_path: '.propellerhead.json',
+      content: JSON.stringify({
+        shared: true,
+        dagSlices: [{ sliceId: 'SLICE-LEAK', filesInScope: ['hooks/decomp.js'], doneWhenCommand: `CREW_DB_PATH=${leakPath} npm test`, dependsOn: [] }],
+      }),
+    }, 'full'),
+    /\.propellerhead\.json/
+  );
+
+  // 5. Cutline compliance also catches forbidden features declared in slice goal
+  const cutDir = tmpState();
+  fs.writeFileSync(path.join(cutDir, '.rainmaker.json'), JSON.stringify({
+    shared: true,
+    cutline: ['No GraphQL gateway'],
+  }));
+  const goalCut = checkCutlineCompliance(cutDir, [
+    { sliceId: 'SLICE-GQL', filesInScope: ['api/server.js'], goal: 'Expose GraphQL gateway endpoint', dependsOn: [] },
+  ]);
+  assert.strictEqual(goalCut.compliant, false);
+  assert.strictEqual(goalCut.violations.length, 1);
+
+  // 6. Repo's own .propellerhead.json passes strict checkPropellerheadJson validation
+  const repoStore = fs.readFileSync(path.join(__dirname, '..', '.propellerhead.json'), 'utf8');
+  assert.strictEqual(checkPropellerheadJson(repoStore), null);
+});

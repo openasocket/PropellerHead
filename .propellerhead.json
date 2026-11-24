@@ -88,6 +88,13 @@
       "classification": "symptom-mask",
       "hazard": "Agents recording symptom-only bug fixes without naming the banned downstream symptom trap",
       "mitigation": "Require both rootMechanism and symptomTrapRejected in sanitizeCausalChains and checkPropellerheadJson"
+    },
+    {
+      "id": "PRE-03",
+      "boundary": "skills/propellerhead-decomp->worktree",
+      "classification": "state-race",
+      "hazard": "Parallel git worktrees silently colliding on default dev ports, shared SQLite/DB files, or temp paths while oversized slices stall >20m",
+      "mitigation": "Require 6-field zero-assumption briefs, per-worktree CREW_PORT_BASE/CREW_DB_PATH/CREW_TMP_DIR isolation, and INV-LLM-07 auto-reslice (>20m or 3 failed review rounds)"
     }
   ],
   "causalChains": [
@@ -144,6 +151,12 @@
       "module": "hooks",
       "rule": "Dynamic persona descriptors under $CREW_CONFIG_DIR/registry/personas/*.json enforce symlink/size/id/storeFile anti-hijack invariants, reject reserved platform IDs (crew, ai-audit, maestro, all, coordinator) and storeFile === '.crew.json', and clamp non-core priorities (>=200); hooks/guard.js blocks all 5 hostile vectors (aiM, aiU, sib, uEs, b64) plus .crew.json.",
       "testFile": "test/hooks.test.js"
+    },
+    {
+      "id": "INV-05",
+      "module": "skills",
+      "rule": "Every atomic DAG slice uses a 6-field zero-assumption brief (goal, filesInScope, filesOutOfScope with zero overlap, doneWhenCommand exiting 0, budget, cross-family-preferred reviewer), requires CREW_PORT_BASE/CREW_DB_PATH/CREW_TMP_DIR isolation for parallel servers/tests/migrations, and enforces INV-LLM-07 (>20 min stuck or 3 failed review rounds -> stop and re-slice).",
+      "testFile": "test/portable.test.js"
     }
   ]
 }
