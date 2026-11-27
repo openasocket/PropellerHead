@@ -1,0 +1,14 @@
+---
+description: "Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant."
+alwaysApply: false
+---
+
+# PropellerHead (`/propellerhead`) — Cursor Agent Rule
+
+Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.
+
+- **Gates:** Atomic · Root-Proven · Immunized
+- **Skills:** `/propellerhead`, `/propellerhead-decomp`, `/propellerhead-premortem`, `/propellerhead-postmortem`, `/propellerhead-gain`, `/propellerhead-memory`
+- **Primary Ruleset:** Follow `skills/propellerhead/SKILL.md` and `AGENTS.md` when active.
+- **Single-Owner Store:** `.propellerhead.json` (never directly mutate sibling Crew stores).
+- **Nested-Subagent Discipline:** When running as a delegated subagent, execute the assigned scope directly without spawning nested subagents.
