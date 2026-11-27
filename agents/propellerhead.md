@@ -7,6 +7,7 @@ description: >
   EdgeLord (Ruckus Ron/Ronica), or any lead agent/team to slice features into a
   conflict-free dependency DAG or trace failures to their root state transition
   and required invariant.
+disallowedTools: Agent, Task, TeamCreate
 ---
 
 # PropellerHead Subagent (`Decomp Danny` / `Decomp Dani`)

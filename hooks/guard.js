@@ -489,9 +489,17 @@ function findCrewPolicyTamper(tool, input) {
   return null;
 }
 
+const ACTIVE_PERSONA_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+function getActiveCrewPersona(env = process.env) {
+  const raw = String((env && (env.CREW_PERSONA_ID || env.CREW_ACTIVE_PERSONA)) || '').trim().toLowerCase();
+  return ACTIVE_PERSONA_RE.test(raw) ? raw : '';
+}
+
 // 3. Dynamic sibling persona store protection (loads $CREW_CONFIG_DIR/registry/personas/*.json + 13-persona fallback)
 function getDynamicSiblingStoreSet(env = process.env) {
-  const files = getSiblingStoreFiles('propellerhead', env);
+  const storeOwner = getActiveCrewPersona(env) || 'propellerhead';
+  const files = getSiblingStoreFiles(storeOwner, env);
   return new Set(files.map((f) => String(f).toLowerCase()));
 }
 

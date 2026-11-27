@@ -16,9 +16,19 @@ const {
   normalizeLevel,
   normalizePersona,
   personaLabel,
+  stateDir,
   emitContext,
   rules,
 } = require('./lib');
+const {
+  detectCrewEnsemble,
+  shouldDeferSessionStart,
+  matchesPersonaIntent,
+  isPersonaHydrated,
+  markPersonaHydrated,
+  clearPersonaHydrated,
+} = require('./ensemble');
+const { buildFullPropellerheadContext } = require('./session-start');
 const {
   readProjectConfig,
   writeProjectConfig,
@@ -153,14 +163,31 @@ function handleSubcommand(cmd, cwd, env = process.env) {
 async function main() {
   const input = await readInput();
   const cmd = parseCommand(input.prompt);
-  if (!cmd) return;
   const id = input.session_id;
   const cwd = input.cwd || process.cwd();
   const current = readLevel(id);
+  const sDir = stateDir();
+
+  if (!cmd) {
+    if (current === 'off') return;
+    const ensembleInfo = detectCrewEnsemble('propellerhead', cwd, process.env);
+    if (
+      shouldDeferSessionStart(ensembleInfo, process.env) &&
+      !isPersonaHydrated('propellerhead', id, sDir) &&
+      matchesPersonaIntent('propellerhead', input.prompt)
+    ) {
+      markPersonaHydrated('propellerhead', id, sDir);
+      const hydrated = buildFullPropellerheadContext(input, process.env, ensembleInfo, current);
+      if (hydrated) emitContext('UserPromptSubmit', hydrated);
+    }
+    return;
+  }
+
   const cfg = readProjectConfig(cwd);
   const persona = (cfg && cfg.persona) || 'danny';
 
   if (typeof cmd === 'object' && cmd.action) {
+    markPersonaHydrated('propellerhead', id, sDir);
     emitContext('UserPromptSubmit', handleSubcommand(cmd, cwd));
     return;
   }
@@ -171,6 +198,11 @@ async function main() {
   }
   const next = cmd === 'on' ? (current === 'off' ? 'full' : current) : cmd;
   writeLevel(id, next);
+  if (next === 'off') {
+    clearPersonaHydrated('propellerhead', id, sDir);
+  } else {
+    markPersonaHydrated('propellerhead', id, sDir);
+  }
   emitContext('UserPromptSubmit', next === 'off'
     ? 'PROPELLERHEAD MODE OFF for this session. Confirm in one short line.'
     : `PROPELLERHEAD level is now ${next}. Confirm in one short line.\n\n${rules(next, persona)}`);
