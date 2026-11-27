@@ -64,6 +64,11 @@ const KEY = '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----';
 
 function run(hook, input, env = {}) {
   const childEnv = { ...process.env, PROPELLERHEAD_LEVEL: '' };
+  delete childEnv.PROPELLERHEAD_SUBAGENTS;
+  delete childEnv.CREW_EAGER_LOAD;
+  if ((!env.HOME || env.HOME === process.env.HOME) && !('CREW_SOLO_PERSONA' in env)) {
+    childEnv.CREW_SOLO_PERSONA = 'propellerhead';
+  }
   Object.assign(childEnv, env);
   if (env.CREW_CONFIG_DIR === undefined && env.HOME) {
     childEnv.CREW_CONFIG_DIR = path.join(env.HOME, '.config', 'crew');
@@ -597,14 +602,21 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
   assert.ok(leadStart.includes('Governance: HeadHoncho'));
   assert.ok(leadStart.includes('Ship & Run: InfraSmith, UserChamp, RedLine'));
   assert.ok(leadStart.includes('Growth: StoryTeller, CloutChaser, MeasureUp, DealMaker'));
-  assert.ok(leadStart.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.'));
+  assert.ok(leadStart.includes('Lazy persona loading active'));
   assert.ok(!leadStart.includes('End every reply with the causal chain or DAG'));
   assert.ok(leadStart.includes('Crew Peers [active]'));
 
-  const leadSub = run('subagent-start.js', { session_id: 'ENS-LEAD', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
+  // Lazy hydration on UserPromptSubmit & strict agent_type SubagentStart scoping
+  assert.strictEqual(run('prompt.js', { session_id: 'ENS-LEAD', cwd: dir, prompt: 'check git status' }, baseEnv), null);
+  const hydrated = run('prompt.js', { session_id: 'ENS-LEAD', cwd: dir, prompt: 'run a post-mortem root-cause analysis on this crash' }, baseEnv).hookSpecificOutput.additionalContext;
+  assert.ok(hydrated.includes('When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with the causal chain or DAG, the symptom traps rejected, and the invariant required.'));
+  assert.strictEqual(run('prompt.js', { session_id: 'ENS-LEAD', cwd: dir, prompt: 'another crash trace' }, baseEnv), null);
+
+  assert.strictEqual(run('subagent-start.js', { session_id: 'ENS-LEAD', cwd: dir, agent_type: 'Explore' }, baseEnv), null);
+  const leadSub = run('subagent-start.js', { session_id: 'ENS-LEAD', cwd: dir, agent_type: 'propellerhead' }, baseEnv).hookSpecificOutput.additionalContext;
   assert.ok(leadSub.includes('When acting as the lead specialist for this domain'));
 
-  // 3. Ensemble Follower mode: rainmaker also installed -> rainmaker leads, propellerhead does not duplicate banner or Crew Peers
+  // 3. Ensemble Follower mode: rainmaker also installed -> rainmaker leads, propellerhead defers on SessionStart (0 bytes)
   fs.writeFileSync(path.join(claudeDir, 'settings.json'), JSON.stringify({
     enabledPlugins: {
       'rainmaker@rainmaker': true,
@@ -617,7 +629,8 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
   assert.strictEqual(followerInfo.isEnsembleLeader, false);
   assert.strictEqual(followerInfo.leaderId, 'rainmaker');
 
-  const followerStart = run('session-start.js', { session_id: 'ENS-FOLLOW', source: 'startup', cwd: dir }, baseEnv).hookSpecificOutput.additionalContext;
+  assert.strictEqual(run('session-start.js', { session_id: 'ENS-FOLLOW', source: 'startup', cwd: dir }, baseEnv), null);
+  const followerStart = run('session-start.js', { session_id: 'ENS-FOLLOW-EAGER', source: 'startup', cwd: dir }, { ...baseEnv, CREW_EAGER_LOAD: '1' }).hookSpecificOutput.additionalContext;
   assert.ok(!followerStart.includes('[Crew Universe Ensemble Active:'));
   assert.ok(followerStart.includes('When acting as the lead specialist for this domain'));
   assert.ok(!followerStart.includes('Crew Peers [active]'), 'non-leader must not emit duplicate Crew Peers summary');
@@ -680,12 +693,15 @@ test('13-persona canonical roster, HeadHoncho leader election ahead of RainMaker
   assert.strictEqual(rmView.isEnsembleLeader, false);
   assert.strictEqual(phView.isEnsembleLeader, false);
 
-  const startA = run('session-start.js', { session_id: 'HH-LEAD', source: 'startup', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  assert.strictEqual(run('session-start.js', { session_id: 'HH-LEAD', source: 'startup', cwd: cwdA }, envA), null);
+  assert.strictEqual(run('subagent-start.js', { session_id: 'HH-LEAD', cwd: cwdA }, envA), null);
+
+  const startA = run('session-start.js', { session_id: 'HH-EAGER', source: 'startup', cwd: cwdA }, { ...envA, CREW_EAGER_LOAD: '1' }).hookSpecificOutput.additionalContext;
   assert.ok(!startA.includes('[Crew Universe Ensemble Active:'), 'PropellerHead must suppress leader banner when HeadHoncho leads');
   assert.ok(!startA.includes('Crew Peers [active]'), 'PropellerHead must suppress duplicate Crew Peers summary when HeadHoncho leads');
   assert.ok(startA.includes('When acting as the lead specialist for this domain'));
 
-  const subA = run('subagent-start.js', { session_id: 'HH-LEAD', cwd: cwdA }, envA).hookSpecificOutput.additionalContext;
+  const subA = run('subagent-start.js', { session_id: 'HH-LEAD', cwd: cwdA, agent_type: 'propellerhead-postmortem' }, envA).hookSpecificOutput.additionalContext;
   assert.ok(!subA.includes('[Crew Universe Ensemble Active:'));
   assert.ok(!subA.includes('Crew Peers [active]'));
 

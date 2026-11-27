@@ -1,8 +1,8 @@
 'use strict';
-// SubagentStart: inject active PropellerHead ruleset (adapted for Singleton vs. Dynamic Multi-Peer Ensemble),
-// active slice contract, banned symptom traps, permanent invariants, Crew peer summary, and compact
-// $CREW_CONFIG_DIR 3-Tier Memory digest (when non-empty) into child subagents.
-// PROPELLERHEAD_SUBAGENTS=0 turns this off.
+// SubagentStart: inject PropellerHead ruleset only when the spawned subagent matches PropellerHead
+// (or in Singleton / CREW_EAGER_LOAD=1 mode). Skips utility subagents (Explore/Plan/research)
+// and sibling Crew persona subagents to avoid multi-thousand-token context bloat.
+// PROPELLERHEAD_SUBAGENTS=0 turns this off completely.
 
 const {
   readInput,
@@ -10,9 +10,13 @@ const {
   defaultPersona,
   emitContext,
   rules,
+} = require('./lib');
+const {
   detectCrewEnsemble,
   formatEnsembleRules,
-} = require('./lib');
+  formatEnsembleRosterIndex,
+  decideSubagentInjection,
+} = require('./ensemble');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
 const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
 
@@ -23,9 +27,17 @@ const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
   if (level === 'off') return;
 
   const cwd = input.cwd || process.cwd();
+  const ensembleInfo = detectCrewEnsemble('propellerhead', cwd, process.env);
+  const mode = decideSubagentInjection('propellerhead', input, ensembleInfo, process.env);
+  if (mode === 'skip') return;
+  if (mode === 'roster') {
+    const roster = formatEnsembleRosterIndex(ensembleInfo);
+    if (roster) emitContext('SubagentStart', roster);
+    return;
+  }
+
   const cfg = readProjectConfig(cwd);
   const persona = (cfg && cfg.persona) || defaultPersona();
-  const ensembleInfo = detectCrewEnsemble('propellerhead', cwd, process.env);
   let text = formatEnsembleRules(rules(level, persona), ensembleInfo);
 
   try {
