@@ -7,6 +7,7 @@ description: >
   variant multiplier, permanent invariants locked, and .ai-audit/ VIBES
   TRACE/EVOLVE telemetry. Use for /propellerhead-gain, "propellerhead stats",
   "danny stats", or "what has propellerhead caught".
+disable-model-invocation: true
 ---
 
 # PropellerHead Gain (`/propellerhead-gain`)

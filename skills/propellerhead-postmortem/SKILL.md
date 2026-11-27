@@ -9,6 +9,7 @@ description: >
   .propellerhead.json. Use for /propellerhead-postmortem, "post-mortem analysis",
   "root cause this bug", "run a post-mortem", or "why did this fail".
 argument-hint: "[bug, failing test, or outage/finding-id]"
+disable-model-invocation: true
 ---
 
 # PropellerHead Post-Mortem Analysis (`/propellerhead-postmortem`)

@@ -1,4 +1,5 @@
 'use strict';
+const _act = require('./activation');
 // PreToolUse guard for PropellerHead (Decomp Danny / Decomp Dani).
 //   full:     blocks ALL writes/mutations under .ai-audit/** (fail-closed VIBES provenance),
 //             blocks ALL writes/mutations to read-only .crew.json,
@@ -14,7 +15,9 @@
 //   lite/off: does nothing.
 
 const path = require('path');
-const { readInput, readLevel, crewConfigDir, recordGuardBlock, emitDeny } = require('./lib');
+const { readInput, readLevel, crewConfigDir, recordGuardBlock, emitDeny,   stateDir,
+  defaultLevel,
+} = require('./lib');
 const {
   CREW_POLICY_FILE,
   RAINMAKER_INBOX_FILE,
@@ -820,7 +823,14 @@ if (require.main === module) {
   (async () => {
     if (process.env.PROPELLERHEAD_GUARD === '0') return;
     const input = await readInput();
-    const reason = check(input.tool_name, input.tool_input, readLevel(input.session_id), process.env);
+    const _sid = input.session_id || input.sessionId || '';
+    const _sDir = typeof stateDir === 'function' ? stateDir(process.env) : null;
+    const _actRes = _act.resolveActivation('propellerhead', _sid, process.env, {
+      personaStateDir: _sDir,
+      defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
+    });
+    if (!_actRes.active) return;
+    const reason = check(input.tool_name, input.tool_input, _actRes.level, process.env);
     if (reason) {
       const kind = reason.includes('VIBES')
         ? 'vibes-tamper'

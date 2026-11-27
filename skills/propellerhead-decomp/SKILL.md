@@ -8,6 +8,7 @@ description: >
   "decompose this feature", "slice this into a DAG", or "plan parallel agent
   slices".
 argument-hint: "[task-id or requirement description]"
+disable-model-invocation: true
 ---
 
 # PropellerHead Forward Decomposition (`/propellerhead-decomp`)
