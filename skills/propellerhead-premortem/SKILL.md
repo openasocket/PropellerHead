@@ -8,6 +8,7 @@ description: >
   in .propellerhead.json. Use for /propellerhead-premortem, "run a pre-mortem",
   "what could go wrong at load", or "stress-test this design".
 argument-hint: "[module, boundary, or slice-id]"
+disable-model-invocation: true
 ---
 
 # PropellerHead Pre-Mortem Failure Modeling (`/propellerhead-premortem`)

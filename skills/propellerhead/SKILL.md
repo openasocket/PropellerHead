@@ -11,6 +11,7 @@ description: >
   "root cause", "pre-mortem", or "post-mortem". Levels: lite, full (default),
   paranoid, off.
 argument-hint: "[lite|full|paranoid|off|persona danny|dani|slice|invariant|crew|memory]"
+disable-model-invocation: true
 ---
 
 # PropellerHead (`Decomp Danny` / `Decomp Dani`)

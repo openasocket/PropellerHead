@@ -577,6 +577,7 @@ test('Smart Singleton vs. Multi-Peer Ensemble coexistence in SessionStart and Su
     PROPELLERHEAD_STATE_DIR: stateDir,
     XDG_CONFIG_HOME: tmpState(),
     CREW_SOLO_PERSONA: '',
+    CREW_ENABLED: '1',
   };
 
   // 1. Singleton mode when CREW_SOLO_PERSONA=propellerhead (even when .neckbeard.json exists in cwd)
@@ -679,6 +680,7 @@ test('13-persona canonical roster, HeadHoncho leader election ahead of RainMaker
     PROPELLERHEAD_STATE_DIR: tmpState(),
     XDG_CONFIG_HOME: tmpState(),
     CREW_SOLO_PERSONA: '',
+    CREW_ENABLED: '1',
   };
 
   const hhView = detectCrewEnsemble('headhoncho', cwdA, envA);
@@ -731,6 +733,7 @@ test('13-persona canonical roster, HeadHoncho leader election ahead of RainMaker
     PROPELLERHEAD_STATE_DIR: tmpState(),
     XDG_CONFIG_HOME: tmpState(),
     CREW_SOLO_PERSONA: '',
+    CREW_ENABLED: '1',
   };
 
   const infoB = detectCrewEnsemble('propellerhead', cwdB, envB);
@@ -974,6 +977,7 @@ test('§4.5 dynamic N-persona discovery (14th persona cmmc-auditor), sibling gua
     COPILOT_HOME: path.join(fakeHome, '.copilot'),
     XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
     CREW_SOLO_PERSONA: '',
+    CREW_ENABLED: '1',
   };
 
   // (c) Drop synthetic 14th persona cmmc-auditor into registry/personas/
@@ -1105,6 +1109,7 @@ test('§4.5 anti-hijack rejects reserved platform persona IDs (crew/.crew.json, 
     COPILOT_HOME: path.join(fakeHome, '.copilot'),
     XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
     CREW_SOLO_PERSONA: '',
+    CREW_ENABLED: '1',
   };
 
   // Hostile crew.json spoofing `.crew.json` via matching `id: "crew"`
