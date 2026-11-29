@@ -895,7 +895,7 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
   assert.strictEqual(persona.squad, 'build');
   assert.strictEqual(persona.pipelinePriority, 30);
   assert.strictEqual(persona.storeFile, '.propellerhead.json');
-  assert.strictEqual(persona.wireEnvelope, '[PROPELLERHEAD-DAG]');
+  assert.strictEqual(persona.wireEnvelope, '[PROPELLERHEAD-SPEC]');
   assert.deepStrictEqual(persona.alterEgos, [
     { id: 'danny', name: 'Decomp Danny' },
     { id: 'dani', name: 'Decomp Dani' },
@@ -945,6 +945,7 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
   const writtenDesc = JSON.parse(fs.readFileSync(descPath, 'utf8'));
   assert.strictEqual(writtenDesc.id, 'propellerhead');
   assert.strictEqual(writtenDesc.pipelinePriority, 30);
+  assert.strictEqual(writtenDesc.wireEnvelope, '[PROPELLERHEAD-SPEC]');
 
   const presRaw = fs.readFileSync(presPath, 'utf8');
   assert.ok(!presRaw.includes('\r'), 'presence.jsonl must be LF-only');
