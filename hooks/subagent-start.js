@@ -22,6 +22,7 @@ const {
 } = require('./ensemble');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
 const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
+const { formatStandaloneToolingContext } = require('./tooling');
 
 (async () => {
   if (process.env.PROPELLERHEAD_SUBAGENTS === '0') return;
@@ -73,6 +74,11 @@ const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
   try {
     const mem = formatCompactMemoryDigest(cwd, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
     if (mem) text += '\n\n' + mem;
+  } catch { /* best-effort */ }
+
+  try {
+    const toolingCtx = formatStandaloneToolingContext(cwd, process.env);
+    if (toolingCtx) text += '\n\n' + toolingCtx;
   } catch { /* best-effort */ }
 
   emitContext('SubagentStart', text);

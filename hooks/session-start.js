@@ -24,6 +24,7 @@ const {
 } = require('./ensemble');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
 const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
+const { formatStandaloneToolingContext } = require('./tooling');
 
 function buildFullPropellerheadContext(input = {}, env = process.env, ensembleInfoOverride = null, levelOverride = null) {
   const safeInput = input || {};
@@ -50,6 +51,11 @@ function buildFullPropellerheadContext(input = {}, env = process.env, ensembleIn
   try {
     const mem = formatCompactMemoryDigest(cwd, { maxTokens: DIGEST_TOKEN_BUDGET }, safeEnv);
     if (mem) text += '\n\n' + mem;
+  } catch { /* best-effort */ }
+
+  try {
+    const toolingCtx = formatStandaloneToolingContext(cwd, safeEnv);
+    if (toolingCtx) text += '\n\n' + toolingCtx;
   } catch { /* best-effort */ }
 
   return text;

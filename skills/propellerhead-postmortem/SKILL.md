@@ -30,6 +30,7 @@ Perform a deterministic **Reverse Decomposition (5-Whys + Fault-Tree Post-Mortem
    - State the exact lazy downstream patch that must **not** be written (e.g., *"Do not wrap `render()` in a `try/catch` or add an optional-chaining `?.` guard at the crash site while leaving the unescaped upstream template literal intact"*).
 4. **Full Repository Sibling Variant Search (`Immunized` Gate):**
    - Search every module connected via `architecture.flows` for sibling instances of the same structural pattern (`variantsFound`).
+   - For cross-file caller/reachability sweeps in standalone mode (skip single-file edits, non-code, or unconfigured repos), validate first (`command -v st rustygraphify` and `test -f rustygraphify-out/graph.json` or `st graph stats`); only when configured & active, lazy-load `graph-navigation.md` via `$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, else skip cleanly—and never rely on graph edges alone to rule out copy-pasted sibling variants.
    - If out-of-scope variant clusters exist in other subsystems, append a censored `"kind": "variant-cluster"` record to `.rainmaker-inbox.jsonl`.
 5. **Lock the Permanent Invariant & Emit Spec for `NeckBeard`:**
    - Record the post-mortem causal chain (`PM-<NN>` or `IR-<NN>`) and permanent invariant (`INV-<NN>`) with its regression `testFile` in `.propellerhead.json`.

@@ -25,6 +25,7 @@ test('Cursor plugin manifests, .mdc rule, and cursor-hooks.json match package.js
   assert.strictEqual(fs.existsSync(path.join(ROOT, 'hooks', 'hooks.json')), false, 'hooks/hooks.json must remain absent');
   assert.strictEqual(cursorPlugin.name, 'propellerhead');
   assert.strictEqual(cursorPlugin.version, pkg.version);
+  assert.strictEqual(cursorMp.metadata.version, pkg.version);
   assert.strictEqual(cursorPlugin.description, claudePlugin.description);
   assert.strictEqual(cursorPlugin.hooks, './hooks/cursor-hooks.json');
   assert.strictEqual(cursorPlugin.rules, './rules');
@@ -138,13 +139,13 @@ test('Cursor sync installs plugin/skills/agents/rules, preserves sibling hooks i
   delete env.CREW_SOLO_PERSONA;
 
   // Dry run leaves disk untouched
-  const dry = syncCursorHarness({ rootDir: ROOT, pluginId: 'propellerhead', version: '0.1.2', env, home: tmpHome, dryRun: true });
+  const dry = syncCursorHarness({ rootDir: ROOT, pluginId: 'propellerhead', version: '0.1.4', env, home: tmpHome, dryRun: true });
   assert.strictEqual(dry.detected, true);
   assert.strictEqual(dry.status, 'would-sync');
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'propellerhead')), false);
 
   // Live sync writes plugin, rule, skills, agents, and merges hooks.json without clobbering user hooks
-  const live = syncCursorHarness({ rootDir: ROOT, pluginId: 'propellerhead', version: '0.1.2', env, home: tmpHome, dryRun: false });
+  const live = syncCursorHarness({ rootDir: ROOT, pluginId: 'propellerhead', version: '0.1.4', env, home: tmpHome, dryRun: false });
   assert.strictEqual(live.detected, true);
   assert.strictEqual(live.status, 'synced');
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'propellerhead', '.cursor-plugin', 'plugin.json')), true);

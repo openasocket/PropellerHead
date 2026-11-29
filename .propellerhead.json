@@ -95,6 +95,13 @@
       "classification": "state-race",
       "hazard": "Parallel git worktrees silently colliding on default dev ports, shared SQLite/DB files, or temp paths while oversized slices stall >20m",
       "mitigation": "Require 6-field zero-assumption briefs, per-worktree CREW_PORT_BASE/CREW_DB_PATH/CREW_TMP_DIR isolation, and INV-LLM-07 auto-reslice (>20m or 3 failed review rounds)"
+    },
+    {
+      "id": "PRE-04",
+      "boundary": "skills/propellerhead->worktree-graph",
+      "classification": "schema-drift",
+      "hazard": "Agents invoking missing st/rustygraphify binaries, ignoring ST_DISABLED=1 opt-out, eagerly pasting full guides into context, or querying a stale primary-checkout graph across parallel worktrees",
+      "mitigation": "Expose tri-state --sloptimize/--no-sloptimize and --graph-nav/--no-graph-nav CLI flags + CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE inheritance persisted to standalone config, validate st/rustygraphify and ST_DISABLED!=1 before lazy-loading sloptimize.md or graph-navigation.md, run ordinary commands with zero st prefixing when disabled, and gitignore /rustygraphify-out/ and /.sloptimize/"
     }
   ],
   "causalChains": [
@@ -157,6 +164,12 @@
       "module": "skills",
       "rule": "Every atomic DAG slice uses a 6-field zero-assumption brief (goal, filesInScope, filesOutOfScope with zero overlap, doneWhenCommand exiting 0, budget, cross-family-preferred reviewer), requires CREW_PORT_BASE/CREW_DB_PATH/CREW_TMP_DIR isolation for parallel servers/tests/migrations, and enforces INV-LLM-07 (>20 min stuck or 3 failed review rounds -> stop and re-slice).",
       "testFile": "test/portable.test.js"
+    },
+    {
+      "id": "INV-06",
+      "module": "skills",
+      "rule": "Standalone instructions include a compact (<= 4-line) validate-environment-first lazy-load pointer for sloptimize.md and graph-navigation.md honoring ST_DISABLED=1 and tri-state CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE + CLI flags (--sloptimize/--no-sloptimize, --graph-nav/--no-graph-nav) with zero eager full-guide bloat or local home paths, and .gitignore ignores /rustygraphify-out/ and /.sloptimize/.",
+      "testFile": "test/graph-nav.test.js"
     }
   ]
 }
