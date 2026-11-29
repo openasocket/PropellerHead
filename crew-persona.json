@@ -7,7 +7,7 @@
   "squad": "build",
   "pipelinePriority": 30,
   "storeFile": ".propellerhead.json",
-  "wireEnvelope": "[PROPELLERHEAD-DAG]",
+  "wireEnvelope": "[PROPELLERHEAD-SPEC]",
   "alterEgos": [
     {
       "id": "danny",
