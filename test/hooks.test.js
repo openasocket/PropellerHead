@@ -84,7 +84,7 @@ function run(hook, input, env = {}) {
 }
 
 function tmpState() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'ph-test-'));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ph-test-')));
 }
 
 test('PreToolUse guard finds high-confidence secrets, respects levels, and protects VIBES .ai-audit', () => {

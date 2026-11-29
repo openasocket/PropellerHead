@@ -31,6 +31,7 @@ const {
   formatCompactMemoryDigest,
   runMemoryInspectorCommand,
 } = require('../hooks/memory.js');
+const { formatStandaloneToolingContext } = require('../hooks/tooling.js');
 
 export function parsePropellerheadCommand(rawInput, currentLevel = DEFAULT_LEVEL) {
   const trimmed = String(rawInput || '').trim();
@@ -221,6 +222,10 @@ export default function registerPropellerheadPi(host) {
     try {
       const memCtx = formatCompactMemoryDigest(cwd, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
       if (memCtx) parts.push(memCtx);
+    } catch {}
+    try {
+      const toolingCtx = formatStandaloneToolingContext(cwd, process.env);
+      if (toolingCtx) parts.push(toolingCtx);
     } catch {}
     const bundle = parts.join('\n\n');
     if (evt?.systemPromptOptions?.sections && typeof evt.systemPromptOptions.sections === 'object') {

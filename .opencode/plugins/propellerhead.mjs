@@ -14,6 +14,7 @@ const { defaultLevel, defaultPersona, normalizeLevel, rules, detectCrewEnsemble,
 const { handleSubcommand, parseCommand } = require('../../hooks/prompt.js');
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('../../hooks/decomp.js');
 const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('../../hooks/memory.js');
+const { formatStandaloneToolingContext } = require('../../hooks/tooling.js');
 
 let sessionLevel = defaultLevel();
 
@@ -34,6 +35,10 @@ function assembleContextPayload(workspaceRoot = process.cwd()) {
   try {
     const memBlock = formatCompactMemoryDigest(workspaceRoot, { maxTokens: DIGEST_TOKEN_BUDGET }, process.env);
     if (memBlock) blocks.push(memBlock);
+  } catch {}
+  try {
+    const toolingBlock = formatStandaloneToolingContext(workspaceRoot, process.env);
+    if (toolingBlock) blocks.push(toolingBlock);
   } catch {}
   return blocks.join('\n\n');
 }
