@@ -23,6 +23,12 @@ const {
   resolveToolingIntegrationOptions,
   persistStandaloneToolingConfig,
 } = require('../hooks/tooling');
+const {
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
+} = require('./antigravity-mode');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPO_SLUG = 'openasocket/PropellerHead';
@@ -496,18 +502,56 @@ function syncGrok(binPath, home, version, commitSha, opts) {
 function syncAntigravity(binPath, home, version, opts) {
   const agyPluginDir = path.join(home, '.gemini', 'config', 'plugins', 'propellerhead');
   const hasDir = fs.existsSync(path.join(home, '.gemini', 'config', 'plugins'));
+  const antigravityMode = resolveAntigravityMode({ antigravityMode: opts && opts.antigravityMode }, opts && opts.env);
   if (!binPath && !hasDir) return { harness: 'Antigravity CLI', detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
-    return { harness: 'Antigravity CLI', detected: true, binary: binPath || agyPluginDir, action: `would update to v${version}` };
+    return {
+      harness: 'Antigravity CLI',
+      detected: true,
+      binary: binPath || agyPluginDir,
+      action: `would update to v${version} (mode=${antigravityMode})`,
+    };
   }
 
   if (binPath) {
     runCliSafe(binPath, ['plugin', 'install', REPO_URL], opts.env);
   }
-  if (hasDir || fs.existsSync(agyPluginDir)) {
-    copyTreeFiltered(ROOT, agyPluginDir);
+  let pluginDirLstat = null;
+  try {
+    pluginDirLstat = fs.lstatSync(agyPluginDir);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
   }
-  return { harness: 'Antigravity CLI', detected: true, binary: binPath || agyPluginDir, action: `synced ~/.gemini/config/plugins/propellerhead -> v${version}` };
+  if (hasDir || pluginDirLstat) {
+    for (const checkPath of [
+      agyPluginDir,
+      path.join(agyPluginDir, 'agents'),
+      path.join(agyPluginDir, 'agents.disabled'),
+    ]) {
+      try {
+        if (fs.lstatSync(checkPath).isSymbolicLink()) {
+          throw new Error(`Refusing symlinked Antigravity plugin path: ${checkPath}`);
+        }
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') throw err;
+      }
+    }
+    copyTreeFiltered(ROOT, agyPluginDir);
+    applyAntigravityPluginMode(agyPluginDir, antigravityMode);
+    syncAntigravityGlobalRule(home, antigravityMode);
+    return {
+      harness: 'Antigravity CLI',
+      detected: true,
+      binary: binPath || agyPluginDir,
+      action: `synced ~/.gemini/config/plugins/propellerhead -> v${version} (mode=${antigravityMode})`,
+    };
+  }
+  return {
+    harness: 'Antigravity CLI',
+    detected: true,
+    binary: binPath || agyPluginDir,
+    action: `CLI ran (plugin dir not present; mode=${antigravityMode})`,
+  };
 }
 
 function syncGeminiCli(binPath, home, version, opts) {
@@ -598,7 +642,8 @@ function syncAllHarnesses(options = {}) {
     kilo: findBinaryOnPath('kilo', env),
   };
 
-  const opts = { env, dryRun };
+  const antigravityMode = resolveAntigravityMode(options, env);
+  const opts = { env, dryRun, antigravityMode };
   const results = [
     syncClaudeCode(bins.claude, home, version, commitSha, opts),
     syncCodex(bins.codex, home, version, opts),
@@ -624,6 +669,7 @@ function syncAllHarnesses(options = {}) {
     version,
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
+    antigravityMode,
     results,
     registry,
     tooling,
@@ -644,6 +690,9 @@ function formatSyncReport(report) {
   lines.push('─'.repeat(86));
   const updatedCount = report.results.filter((r) => r.detected).length;
   lines.push(`  Harnesses updated : ${updatedCount} / ${report.results.length} compatible agent harnesses detected`);
+  if (report.antigravityMode) {
+    lines.push(`  Antigravity Mode  : ${report.antigravityMode}`);
+  }
   if (report.registry) {
     lines.push(`  Crew Registry     : ${report.registry.action}`);
     lines.push(`  Presence Log      : ${report.registry.presencePath}${report.dryRun ? ' (dry-run; no files written)' : ''}`);
@@ -663,6 +712,7 @@ function parseCliArgs(argv = []) {
     noPull: false,
     json: false,
     help: false,
+    antigravityMode: undefined,
     sloptimizeMode: undefined,
     graphNavigationMode: undefined,
   };
@@ -673,7 +723,22 @@ function parseCliArgs(argv = []) {
     else if (arg === '--no-pull') opts.noPull = true;
     else if (arg === '--json') opts.json = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
-    else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
+    else if (arg === '--antigravity-skills') opts.antigravityMode = 'skills';
+    else if (arg === '--antigravity-agents') opts.antigravityMode = 'agents';
+    else if (arg === '--antigravity-mode') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('-')) {
+        throw new Error('Invalid --antigravity-mode: expected skills or agents');
+      }
+      opts.antigravityMode = normalizeAntigravityMode(next, '--antigravity-mode', { requireValue: true });
+      i += 1;
+    } else if (arg.startsWith('--antigravity-mode=')) {
+      opts.antigravityMode = normalizeAntigravityMode(
+        arg.slice('--antigravity-mode='.length),
+        '--antigravity-mode',
+        { requireValue: true }
+      );
+    } else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
     else if (arg === '--no-sloptimize') opts.sloptimizeMode = 'disabled';
     else if (arg.startsWith('--sloptimize=')) {
       opts.sloptimizeMode = normalizeToolingMode(arg.slice('--sloptimize='.length), '--sloptimize', { allowEmptyDefault: false });
@@ -694,6 +759,9 @@ function formatUsage() {
     'Usage: node scripts/install-all.js [options]',
     '',
     'Options:',
+    '  --antigravity-mode=<skills|agents>    Antigravity delegation mode: skills (1x, default) or agents (4x custom)',
+    '  --antigravity-skills                  Use 1x skills mode on Antigravity (default)',
+    '  --antigravity-agents                  Restore native 4x custom plugin agents on Antigravity',
     '  --sloptimize[=auto|enabled|disabled]  Configure SlopTimize (st) token-savings mode (default: CREW_SLOPTIMIZE_MODE or auto)',
     '  --no-sloptimize                       Disable SlopTimize (st) token savings',
     '  --graph-nav[=auto|enabled|disabled]   Configure RustyGraphify graph-navigation mode (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
@@ -721,6 +789,7 @@ if (require.main === module) {
   const report = syncAllHarnesses({
     dryRun: parsed.dryRun,
     autoPull: !parsed.noPull,
+    antigravityMode: parsed.antigravityMode,
     sloptimizeMode: parsed.sloptimizeMode,
     graphNavigationMode: parsed.graphNavigationMode,
   });
@@ -744,6 +813,10 @@ module.exports = {
   normalizeToolingMode,
   resolveToolingIntegrationOptions,
   persistStandaloneToolingConfig,
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
+  applyAntigravityPluginMode,
+  syncAntigravityGlobalRule,
   syncAllHarnesses,
   formatSyncReport,
 };
