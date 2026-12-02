@@ -6,7 +6,11 @@ description: >
   Traces bugs, failing tests, outages, and VIBES TRACE records to their upstream
   state divergence, bans symptom traps, and maps sibling variants across
   architecture.flows without modifying application source code.
-disallowedTools: Agent, Task, TeamCreate
+disallowedTools: Agent, Task, TeamCreate, Write, Edit, MultiEdit, NotebookEdit
+permissionMode: plan
+maxTurns: 20
+model: sonnet
+effort: low
 ---
 
 # PropellerHead Post-Mortem & Pre-Mortem Subagent (`Decomp Danny` / `Decomp Dani`)

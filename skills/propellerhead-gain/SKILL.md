@@ -1,12 +1,7 @@
 ---
 name: propellerhead-gain
-description: >
-  Local decomposition and post-mortem analysis telemetry report for
-  PropellerHead: forward DAG slices shipped, conflict-free parallel slice ratio,
-  pre-mortem hazards mitigated, downstream symptom traps blocked, sibling
-  variant multiplier, permanent invariants locked, and .ai-audit/ VIBES
-  TRACE/EVOLVE telemetry. Use for /propellerhead-gain, "propellerhead stats",
-  "danny stats", or "what has propellerhead caught".
+description: "Local PropellerHead telemetry: DAG slices, conflict-free ratio, pre-mortems, symptom traps blocked, and VIBES stats."
+argument-hint: "[summary|vibes|path]"
 disable-model-invocation: true
 ---
 

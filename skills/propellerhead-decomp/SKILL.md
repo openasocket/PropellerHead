@@ -1,12 +1,6 @@
 ---
 name: propellerhead-decomp
-description: >
-  Branch 1 (Forward Decomposition): Decompose any feature, system change, or
-  RainMaker outcome into an ordered Dependency DAG of Atomic Slices with
-  100% disjoint file ownership across parallel depth levels, explicit input/output
-  contracts, and pre-mortem guard invariants. Use for /propellerhead-decomp,
-  "decompose this feature", "slice this into a DAG", or "plan parallel agent
-  slices".
+description: "Forward decomposition: slice features into an acyclic dependency DAG with disjoint file ownership and pre-mortem guards."
 argument-hint: "[task-id or requirement description]"
 disable-model-invocation: true
 ---

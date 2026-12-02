@@ -20,6 +20,7 @@ const {
   getSiblingStoreFiles,
   detectCrewEnsemble,
   formatEnsembleRules,
+  detectHarness,
 } = require('./ensemble');
 
 const LEVELS = ['lite', 'full', 'paranoid'];
@@ -261,4 +262,5 @@ module.exports = {
   getSiblingStoreFiles,
   detectCrewEnsemble,
   formatEnsembleRules,
+  detectHarness,
 };

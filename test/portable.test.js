@@ -24,20 +24,38 @@ test('hook file split and host adapter manifests', () => {
   assert.strictEqual(fs.existsSync(p('hooks/hooks.json')), false);
   assert.strictEqual(fs.existsSync(p('hooks/claude-hooks.json')), true);
 
+  const pkg = readJson('package.json');
   const claudePlugin = readJson('.claude-plugin/plugin.json');
   const codexPlugin = readJson('.codex-plugin/plugin.json');
   assert.ok(Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')));
-  assert.ok(typeof codexPlugin.hooks === 'string' && codexPlugin.hooks.includes('hooks/claude-hooks.json'));
+  assert.strictEqual('hooks' in codexPlugin, false, '.codex-plugin/plugin.json must not declare dead hooks field');
 
-  for (const manifest of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+  for (const manifest of ['plugin.json', '.github/plugin/plugin.json']) {
     assert.strictEqual('hooks' in readJson(manifest), false, `${manifest} must not have a hooks key`);
   }
+  assert.strictEqual(fs.existsSync(p('skills/plugin.json')), false, 'stray skills/plugin.json must be deleted');
+
+  const rootPlugin = readJson('plugin.json');
+  assert.strictEqual(rootPlugin.version, pkg.version);
+  assert.strictEqual(rootPlugin.skills, './skills');
+  assert.strictEqual(rootPlugin.agents, './agents');
 
   const grokMarketplace = readJson('.grok-plugin/marketplace.json');
-  assert.strictEqual(grokMarketplace.plugins[0].source, './skills');
+  assert.strictEqual(grokMarketplace.plugins[0].source, './');
 
   const geminiExt = readJson('gemini-extension.json');
   assert.strictEqual(geminiExt.contextFileName, 'AGENTS.md');
+  for (const skill of [
+    'propellerhead',
+    'propellerhead-decomp',
+    'propellerhead-premortem',
+    'propellerhead-postmortem',
+    'propellerhead-gain',
+    'propellerhead-memory',
+  ]) {
+    const openaiYaml = readText(`skills/${skill}/agents/openai.yaml`);
+    assert.match(openaiYaml, /allow_implicit_invocation:\s*false/, `${skill}/agents/openai.yaml must disable implicit invocation`);
+  }
 });
 
 test('repository and skill directory layout matches SPEC.md', () => {
@@ -62,13 +80,18 @@ test('repository and skill directory layout matches SPEC.md', () => {
     'pi-extension/index.js',
     'agents/propellerhead.md',
     'agents/propellerhead-postmortem.md',
-    'skills/plugin.json',
     'skills/propellerhead/SKILL.md',
+    'skills/propellerhead/agents/openai.yaml',
     'skills/propellerhead-decomp/SKILL.md',
+    'skills/propellerhead-decomp/agents/openai.yaml',
     'skills/propellerhead-premortem/SKILL.md',
+    'skills/propellerhead-premortem/agents/openai.yaml',
     'skills/propellerhead-postmortem/SKILL.md',
+    'skills/propellerhead-postmortem/agents/openai.yaml',
     'skills/propellerhead-gain/SKILL.md',
+    'skills/propellerhead-gain/agents/openai.yaml',
     'skills/propellerhead-memory/SKILL.md',
+    'skills/propellerhead-memory/agents/openai.yaml',
     'hooks/claude-hooks.json',
     'hooks/lib.js',
     'hooks/ensemble.js',
@@ -81,6 +104,17 @@ test('repository and skill directory layout matches SPEC.md', () => {
     'scripts/install-all.js',
   ]) {
     assert.strictEqual(fs.existsSync(p(required)), true, `${required} must exist`);
+  }
+  for (const skill of [
+    'propellerhead',
+    'propellerhead-decomp',
+    'propellerhead-premortem',
+    'propellerhead-postmortem',
+    'propellerhead-gain',
+    'propellerhead-memory',
+  ]) {
+    const openaiYaml = readText(`skills/${skill}/agents/openai.yaml`);
+    assert.match(openaiYaml, /allow_implicit_invocation:\s*false/, `${skill}/agents/openai.yaml must disable implicit invocation`);
   }
 });
 
@@ -146,6 +180,17 @@ test('core ruleset parity, line limits, required phrases, and forbidden terms', 
       assert.ok(!content.includes(term), `${file} must not contain "${term}"`);
     }
   }
+  for (const skill of [
+    'propellerhead',
+    'propellerhead-decomp',
+    'propellerhead-premortem',
+    'propellerhead-postmortem',
+    'propellerhead-gain',
+    'propellerhead-memory',
+  ]) {
+    const openaiYaml = readText(`skills/${skill}/agents/openai.yaml`);
+    assert.match(openaiYaml, /allow_implicit_invocation:\s*false/, `${skill}/agents/openai.yaml must disable implicit invocation`);
+  }
 });
 
 test('branch skills, subagents, and copilot instructions content', () => {
@@ -210,6 +255,17 @@ test('branch skills, subagents, and copilot instructions content', () => {
   assert.ok(copilot.includes('propellerhead-decomp'));
   assert.ok(copilot.includes('propellerhead-postmortem'));
   assert.ok(copilot.includes('propellerhead-memory'));
+  for (const skill of [
+    'propellerhead',
+    'propellerhead-decomp',
+    'propellerhead-premortem',
+    'propellerhead-postmortem',
+    'propellerhead-gain',
+    'propellerhead-memory',
+  ]) {
+    const openaiYaml = readText(`skills/${skill}/agents/openai.yaml`);
+    assert.match(openaiYaml, /allow_implicit_invocation:\s*false/, `${skill}/agents/openai.yaml must disable implicit invocation`);
+  }
 });
 
 test('shared description pitch across manifests, README, and zero real local paths in tracked files', () => {
@@ -221,7 +277,6 @@ test('shared description pitch across manifests, README, and zero real local pat
   assert.strictEqual(readJson('.codex-plugin/plugin.json').description, PITCH);
   assert.strictEqual(readJson('.github/plugin/plugin.json').description, PITCH);
   assert.strictEqual(readJson('plugin.json').description, PITCH);
-  assert.strictEqual(readJson('skills/plugin.json').description, PITCH);
   assert.strictEqual(readJson('gemini-extension.json').description, PITCH);
   assert.strictEqual(readJson('.grok-plugin/marketplace.json').plugins[0].description, PITCH);
 
@@ -259,5 +314,16 @@ test('shared description pitch across manifests, README, and zero real local pat
     const text = readText(rel);
     assert.ok(!realLocalPathRe.test(text), `${rel} must not contain a real local user home path`);
     assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace directory names`);
+  }
+  for (const skill of [
+    'propellerhead',
+    'propellerhead-decomp',
+    'propellerhead-premortem',
+    'propellerhead-postmortem',
+    'propellerhead-gain',
+    'propellerhead-memory',
+  ]) {
+    const openaiYaml = readText(`skills/${skill}/agents/openai.yaml`);
+    assert.match(openaiYaml, /allow_implicit_invocation:\s*false/, `${skill}/agents/openai.yaml must disable implicit invocation`);
   }
 });

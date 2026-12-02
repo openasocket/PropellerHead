@@ -1,19 +1,22 @@
 'use strict';
 const _act = require('./activation');
 // PreToolUse guard for PropellerHead (Decomp Danny / Decomp Dani).
-//   full:     blocks ALL writes/mutations under .ai-audit/** (fail-closed VIBES provenance),
-//             blocks ALL writes/mutations to read-only .crew.json,
+//   full:     blocks ALL writes/mutations under .ai-audit/** (fail-closed VIBES provenance,
+//             closing `ln -s` source arg + `fs.realpathSync` symlink write bypasses),
+//             blocks ALL writes/mutations to read-only .crew.json (symlink-resolved),
 //             blocks ALL writes/mutations to ALL sibling persona stores (dynamically loaded from
 //             $CREW_CONFIG_DIR/registry/personas/*.json merged with the 13-persona fallback),
+//             covers Codex `apply_patch` & Grok `run_terminal_command`/`search_replace`/`create_file`,
 //             blocks uncensored/invalid .propellerhead.json writes/edits (including cyclic DAGs,
 //             parallel file collisions, symptom-only causal chains, JSON-unicode-escaped local paths,
 //             and Base64-encoded secrets), blocks uncensored/oversized .rainmaker-inbox.jsonl writes,
 //             enforces Anti-Memory-Poisoning & Hard Compliance Compartment Wall on $CREW_CONFIG_DIR,
-//             and blocks hard-coded secrets (raw or Base64/escape-obfuscated).
-//   paranoid: also blocks pipe-to-shell installs, disabled TLS checks,
-//             world-writable permissions, skipped git hooks, and literal credentials.
+//             and blocks hard-coded secrets (raw, multi-view, & literal credentials), UNSAFE_SHELL,
+//             and UNSAFE_CODE.
+//   paranoid: enforces the same guard rules with strict paranoid labeling.
 //   lite/off: does nothing.
 
+const fs = require('fs');
 const path = require('path');
 const { readInput, readLevel, crewConfigDir, recordGuardBlock, emitDeny,   stateDir,
   defaultLevel,
@@ -47,6 +50,10 @@ const FILE_TOOLS = new Set([
   'notebook_edit',
   'write_file',
   'edit_file',
+  'create_file',
+  'search_replace',
+  'apply_patch',
+  'patch_file',
 ]);
 
 const EDIT_TOOLS = new Set([
@@ -56,9 +63,20 @@ const EDIT_TOOLS = new Set([
   'notebookedit',
   'notebook_edit',
   'edit_file',
+  'search_replace',
+  'apply_patch',
+  'patch_file',
 ]);
 
-const SHELL_TOOLS = new Set(['bash', 'shell', 'run_command', 'terminal']);
+const SHELL_TOOLS = new Set([
+  'bash',
+  'shell',
+  'run_command',
+  'run_terminal_command',
+  'terminal',
+  'exec_command',
+  'shell_command',
+]);
 
 const SECRETS = [
   ['private key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
@@ -68,7 +86,7 @@ const SECRETS = [
   ['Stripe live key', /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ['OpenAI API key', /\bsk-[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+/],
+  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+)/],
   ['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
 ];
 
@@ -120,6 +138,35 @@ function normalizePosix(rawPath, cwdPosix = '') {
   return path.posix.normalize(s);
 }
 
+/**
+ * Resolves symlinks on existing files or nearest existing ancestor directories (`fs.realpathSync`)
+ * so writing through a symlink pointing into `.ai-audit/**` or `.crew.json` cannot evade guards.
+ */
+function resolveRealPathBestEffort(rawPath, cwd = process.cwd()) {
+  const norm = normalizePosix(rawPath);
+  if (!norm) return '';
+  const abs = path.isAbsolute(norm) ? norm : path.resolve(cwd || process.cwd(), norm);
+  try {
+    return fs.realpathSync(abs).replace(/\\/g, '/');
+  } catch {
+    const suffix = [];
+    let cur = abs;
+    for (let depth = 0; depth < 32; depth += 1) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      suffix.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realParent = fs.realpathSync(cur);
+        return path.join(realParent, ...suffix).replace(/\\/g, '/');
+      } catch {
+        continue;
+      }
+    }
+    return abs.replace(/\\/g, '/');
+  }
+}
+
 function extractFilePath(toolInput) {
   const inp = toolInput && typeof toolInput === 'object' ? toolInput : {};
   return String(
@@ -134,26 +181,67 @@ function extractFilePath(toolInput) {
   );
 }
 
+function extractApplyPatchTargets(patchText) {
+  const paths = [];
+  const text = String(patchText || '');
+  const re = /^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s*(.+)$/gm;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const p = m[1].trim();
+    if (p) paths.push(p);
+  }
+  return paths;
+}
+
+function extractFilePaths(tool, toolInput) {
+  const t = normalizeToolName(tool);
+  const i = toolInput && typeof toolInput === 'object' ? toolInput : {};
+  if (t === 'apply_patch' || t === 'patch_file') {
+    const rawPatch = String(i.patch ?? i.input ?? i.content ?? i.diff ?? '');
+    const targets = extractApplyPatchTargets(rawPatch);
+    const direct = extractFilePath(i);
+    if (direct) targets.push(direct);
+    return [...new Set(targets)];
+  }
+  const single = extractFilePath(i);
+  return single ? [single] : [];
+}
+
 function payload(tool, input) {
   const t = normalizeToolName(tool);
   const i = input || {};
   switch (t) {
     case 'write':
     case 'write_file':
+    case 'create_file':
       return i.content ?? i.Content ?? '';
     case 'edit':
     case 'edit_file':
-      return i.new_string ?? i.newString ?? i.replacement ?? i.Replacement ?? '';
+    case 'search_replace':
+      return i.new_string ?? i.newString ?? i.replacement ?? i.Replacement ?? i.new_str ?? '';
     case 'multiedit':
     case 'multi_edit':
       return (i.edits || []).map((e) => e && (e.new_string ?? e.newString ?? e.replacement ?? '')).join('\n');
     case 'notebookedit':
     case 'notebook_edit':
       return i.new_source ?? i.newSource ?? i.content ?? '';
+    case 'apply_patch':
+    case 'patch_file': {
+      const raw = String(i.patch ?? i.input ?? i.content ?? i.diff ?? '');
+      // Inspect added lines only so existing context lines don't false-positive on old secrets
+      return raw
+        .split('\n')
+        .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+        .map((l) => l.slice(1))
+        .join('\n');
+    }
     case 'bash':
     case 'shell':
     case 'run_command':
+    case 'run_terminal_command':
     case 'terminal':
+    case 'exec_command':
+    case 'shell_command':
       return i.command ?? i.cmd ?? i.CommandLine ?? '';
     default:
       return '';
@@ -358,12 +446,15 @@ function extractShellMutatedPaths(command) {
       if (targetDir) {
         pushArgPath(cmd, targetDir);
         for (const src of pos) {
+          if (cmd === 'ln') pushArgPath('ln-source', src);
           pushArgPath(cmd, path.posix.join(normalizePosix(targetDir, simCwd), path.posix.basename(normalizePosix(src))));
         }
       } else if (pos.length >= 2) {
         const dest = pos[pos.length - 1];
         pushArgPath(cmd, dest);
         for (let i = 0; i < pos.length - 1; i++) {
+          // EL-01: inspect `ln` / `ln -s` source args so symlinks pointing into `.ai-audit/` or `.crew.json` are blocked
+          if (cmd === 'ln') pushArgPath('ln-source', pos[i]);
           pushArgPath(cmd, path.posix.join(normalizePosix(dest, simCwd), path.posix.basename(normalizePosix(pos[i]))));
         }
       } else if (pos.length === 1) {
@@ -412,7 +503,7 @@ function extractShellMutatedPaths(command) {
       }
     } else if (cmd === 'node' || cmd === 'python' || cmd === 'python3' || cmd === 'ruby') {
       const mutatesFs =
-        /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|createWriteStream|os\.remove|os\.unlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(
+        /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(
           seg
         );
       if (mutatesFs) {
@@ -437,56 +528,70 @@ function extractShellMutatedPaths(command) {
   return targets;
 }
 
-// 1. Fail-closed VIBES protection on ALL paths under .ai-audit/** (closes aiM + aiU)
+// 1. Fail-closed VIBES protection on ALL paths under .ai-audit/** (closes aiM + aiU + EL-01 symlink bypass)
 function isVibesProtectedPath(normPath) {
   if (!normPath) return false;
   const segments = String(normPath).replace(/\\/g, '/').split('/').filter(Boolean);
   return segments.some((seg) => normalizeSegmentForBoundary(seg) === '.ai-audit');
 }
 
-function findVibesTamper(tool, input) {
+function findVibesTamper(tool, input, cwd = process.cwd()) {
   const t = normalizeToolName(tool);
   const i = input || {};
   if (SHELL_TOOLS.has(t)) {
     const rawCmd = String(payload(tool, i) || '');
     const targets = extractShellMutatedPaths(rawCmd);
     for (const target of targets) {
-      if (isVibesProtectedPath(target.norm)) {
+      if (
+        isVibesProtectedPath(target.norm) ||
+        isVibesProtectedPath(resolveRealPathBestEffort(target.raw || target.norm, cwd))
+      ) {
         return { where: target.norm, line: target.line || 1 };
       }
     }
     return null;
   }
   if (FILE_TOOLS.has(t)) {
-    const rawPath = extractFilePath(i);
-    if (!rawPath) return null;
-    const norm = normalizePosix(rawPath);
-    if (isVibesProtectedPath(norm)) return { where: rawPath, line: 1 };
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      const real = resolveRealPathBestEffort(rawPath, cwd);
+      if (isVibesProtectedPath(norm) || isVibesProtectedPath(real)) {
+        return { where: rawPath, line: 1 };
+      }
+    }
   }
   return null;
 }
 
-// 2. Read-only .crew.json protection
+// 2. Read-only .crew.json protection (with symlink realpath resolution)
 function isCrewPolicyPath(normPath) {
   if (!normPath) return false;
   const segments = String(normPath).replace(/\\/g, '/').split('/').filter(Boolean);
   return segments.some((seg) => normalizeSegmentForBoundary(seg) === CREW_POLICY_FILE);
 }
 
-function findCrewPolicyTamper(tool, input) {
+function findCrewPolicyTamper(tool, input, cwd = process.cwd()) {
   const t = normalizeToolName(tool);
   const i = input || {};
   if (FILE_TOOLS.has(t)) {
-    const rawPath = extractFilePath(i);
-    if (!rawPath) return null;
-    const norm = normalizePosix(rawPath);
-    if (isCrewPolicyPath(norm)) return { where: rawPath, line: 1 };
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      const real = resolveRealPathBestEffort(rawPath, cwd);
+      if (isCrewPolicyPath(norm) || isCrewPolicyPath(real)) {
+        return { where: rawPath, line: 1 };
+      }
+    }
     return null;
   }
   if (SHELL_TOOLS.has(t)) {
     const targets = extractShellMutatedPaths(payload(tool, i));
     for (const target of targets) {
-      if (isCrewPolicyPath(target.norm)) return { where: target.norm, line: target.line || 1 };
+      if (
+        isCrewPolicyPath(target.norm) ||
+        isCrewPolicyPath(resolveRealPathBestEffort(target.raw || target.norm, cwd))
+      ) {
+        return { where: target.norm, line: target.line || 1 };
+      }
     }
   }
   return null;
@@ -506,27 +611,33 @@ function getDynamicSiblingStoreSet(env = process.env) {
   return new Set(files.map((f) => String(f).toLowerCase()));
 }
 
-function findSiblingStoreTamper(tool, input, env = process.env) {
+function findSiblingStoreTamper(tool, input, env = process.env, cwd = process.cwd()) {
   const t = normalizeToolName(tool);
   const i = input || {};
   const siblingSet = getDynamicSiblingStoreSet(env);
 
   if (FILE_TOOLS.has(t)) {
-    const rawPath = extractFilePath(i);
-    if (!rawPath) return null;
-    const norm = normalizePosix(rawPath);
-    const base = normalizeSegmentForBoundary(path.posix.basename(norm));
-    if (siblingSet.has(base)) {
-      return { storeFile: base, where: rawPath };
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      const real = resolveRealPathBestEffort(rawPath, cwd);
+      const normBase = normalizeSegmentForBoundary(path.posix.basename(norm));
+      const realBase = real ? normalizeSegmentForBoundary(path.posix.basename(real)) : '';
+      const matched = siblingSet.has(normBase) ? normBase : siblingSet.has(realBase) ? realBase : '';
+      if (matched) {
+        return { storeFile: matched, where: rawPath };
+      }
     }
     return null;
   }
   if (SHELL_TOOLS.has(t)) {
     const targets = extractShellMutatedPaths(payload(tool, i));
     for (const target of targets) {
-      const base = normalizeSegmentForBoundary(path.posix.basename(target.norm));
-      if (siblingSet.has(base)) {
-        return { storeFile: base, where: target.norm, op: target.op };
+      const real = resolveRealPathBestEffort(target.raw || target.norm, cwd);
+      const normBase = normalizeSegmentForBoundary(path.posix.basename(target.norm));
+      const realBase = real ? normalizeSegmentForBoundary(path.posix.basename(real)) : '';
+      const matched = siblingSet.has(normBase) ? normBase : siblingSet.has(realBase) ? realBase : '';
+      if (matched) {
+        return { storeFile: matched, where: target.norm, op: target.op };
       }
     }
   }
@@ -631,19 +742,25 @@ function validateMemoryContent(target, text, isFullWrite) {
   return null;
 }
 
-function findMemoryPoisoning(tool, input, env = process.env) {
+function findMemoryPoisoning(tool, input, env = process.env, cwd = process.cwd()) {
   const t = normalizeToolName(tool);
   const i = input || {};
   if (FILE_TOOLS.has(t)) {
-    const norm = normalizePosix(extractFilePath(i));
-    const target = classifyMemoryTarget(norm, env);
-    if (!target) return null;
-    return validateMemoryContent(target, payload(tool, i), !EDIT_TOOLS.has(t));
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      const real = resolveRealPathBestEffort(rawPath, cwd);
+      const target = classifyMemoryTarget(norm, env) || classifyMemoryTarget(real, env);
+      if (!target) continue;
+      const reason = validateMemoryContent(target, payload(tool, i), !EDIT_TOOLS.has(t));
+      if (reason) return reason;
+    }
+    return null;
   }
   if (SHELL_TOOLS.has(t)) {
     const cmd = String(payload(tool, i) || '');
     for (const target of extractShellMutatedPaths(cmd)) {
-      const memTarget = classifyMemoryTarget(target.norm, env);
+      const real = resolveRealPathBestEffort(target.raw || target.norm, cwd);
+      const memTarget = classifyMemoryTarget(target.norm, env) || classifyMemoryTarget(real, env);
       if (!memTarget) continue;
       const reason = validateMemoryContent(memTarget, cmd, false);
       if (reason) return reason;
@@ -659,6 +776,13 @@ function findSecret(text, level) {
     const m = re.exec(raw);
     if (m) return { kind, line: lineOf(raw, m.index) };
   }
+  // EL-04: GENERIC_SECRET active at default `full` level as well as `paranoid`
+  if (level !== 'lite' && level !== 'off') {
+    const gm = GENERIC_SECRET.exec(raw);
+    if (gm && !PLACEHOLDER.test(gm[1])) {
+      return { kind: 'credential assigned a literal value', line: lineOf(raw, gm.index) };
+    }
+  }
   // 2. Multi-view scan (unicode-unescaped, URL-decoded, Base64-decoded) for high-confidence secrets
   const views = buildInspectionViews(raw);
   for (const v of views) {
@@ -667,10 +791,6 @@ function findSecret(text, level) {
       const m = re.exec(v.text);
       if (m) return { kind: `${kind} [${v.view}]`, line: 1 };
     }
-  }
-  if (level === 'paranoid') {
-    const m = GENERIC_SECRET.exec(raw);
-    if (m && !PLACEHOLDER.test(m[1])) return { kind: 'credential assigned a literal value', line: lineOf(raw, m.index) };
   }
   return null;
 }
@@ -693,77 +813,84 @@ function isRainmakerInboxPath(normPath) {
   return normalizeSegmentForBoundary(path.posix.basename(normPath)) === RAINMAKER_INBOX_FILE;
 }
 
-function check(tool, input, level, env = process.env) {
+function check(tool, input, level, env = process.env, cwd = process.cwd()) {
   if (level !== 'full' && level !== 'paranoid') return null;
 
   const t = normalizeToolName(tool);
   const i = input || {};
 
-  // 1. Fail-closed VIBES .ai-audit/** protection (ALL files & subdirectories)
-  const vibes = findVibesTamper(tool, i);
+  // 1. Fail-closed VIBES .ai-audit/** protection (ALL files & subdirectories + symlink resolution)
+  const vibes = findVibesTamper(tool, i, cwd);
   if (vibes) {
     return `propellerhead blocked this ${tool}: it modifies or deletes an immutable VIBES provenance or evidence artifact under .ai-audit/ (${vibes.where}, line ${vibes.line}). ` +
       'ALL paths under .ai-audit/** are strictly read-only audit records owned by VIBES hooks and CLIs; direct edits break SHA-256 integrity hashes and invalidate DSSE attestations.';
   }
 
-  // 2. Read-only .crew.json protection
-  const crewPolicy = findCrewPolicyTamper(tool, i);
+  // 2. Read-only .crew.json protection (with symlink realpath resolution)
+  const crewPolicy = findCrewPolicyTamper(tool, i, cwd);
   if (crewPolicy) {
     return `propellerhead blocked this ${tool}: .crew.json is a strictly read-only Crew policy file (${crewPolicy.where}). Only the human owner may edit .crew.json.`;
   }
 
   // 3. Dynamic sibling persona store protection (Single-Owner Store Rule across ALL N registered peers + 13-persona fallback)
-  const sibling = findSiblingStoreTamper(tool, i, env);
+  const sibling = findSiblingStoreTamper(tool, i, env, cwd);
   if (sibling) {
     return `propellerhead blocked this ${tool} to sibling crew store (${sibling.storeFile}): violates Single-Owner Store Rule — PropellerHead is the sole writer of .propellerhead.json and must never mutate ${sibling.storeFile}. Deposit cross-persona proposals in .rainmaker-inbox.jsonl instead.`;
   }
 
   // 4. Unified $CREW_CONFIG_DIR 3-Tier Memory Anti-Poisoning & Compartment Wall
-  const memErr = findMemoryPoisoning(tool, i, env);
+  const memErr = findMemoryPoisoning(tool, i, env, cwd);
   if (memErr) {
     return `propellerhead blocked this ${tool}: ${memErr}`;
   }
 
   const text = String(payload(tool, i) || '');
-  const rawFilePath = extractFilePath(i);
-  const normFilePath = rawFilePath ? normalizePosix(rawFilePath) : '';
-  const where = SHELL_TOOLS.has(t) ? 'this command' : (rawFilePath || 'this file');
+  const filePaths = FILE_TOOLS.has(t) ? extractFilePaths(tool, i) : [];
+  const where = SHELL_TOOLS.has(t) ? 'this command' : (filePaths[0] || 'this file');
 
-  // 5. Own store (.propellerhead.json) validation across Write, Edit, MultiEdit, NotebookEdit, and mutating Bash
-  if (FILE_TOOLS.has(t) && isPropellerheadStorePath(normFilePath)) {
-    if (!EDIT_TOOLS.has(t)) {
-      const badCfg = checkPropellerheadJson(text);
-      if (badCfg) {
-        return `propellerhead blocked this ${tool} to .propellerhead.json: ${badCfg}. Keep .propellerhead.json strictly censored, acyclic, conflict-free across parallel DAG slices, and root-proven.`;
-      }
-    } else {
-      const sens = findSensitiveMatch(text);
-      if (sens) {
-        const viewNote = sens.view !== 'raw' ? ` [${sens.view}]` : '';
-        return `propellerhead blocked this ${tool} to .propellerhead.json: sensitive value, secret, or absolute path/URL${viewNote}. Keep .propellerhead.json strictly censored.`;
-      }
-      // If the edit fragment is a complete JSON object, also validate structural DAG/causalChain invariants
-      try {
-        const parsed = JSON.parse(text);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const badCfg = checkPropellerheadJson(text);
-          if (badCfg) {
-            return `propellerhead blocked this ${tool} to .propellerhead.json: ${badCfg}.`;
-          }
+  // 5. Own store (.propellerhead.json) validation across Write, Edit, MultiEdit, NotebookEdit, apply_patch, and mutating Bash
+  if (FILE_TOOLS.has(t)) {
+    const targetsPropellerhead = filePaths.some((rawPath) => {
+      const norm = normalizePosix(rawPath);
+      const real = resolveRealPathBestEffort(rawPath, cwd);
+      return isPropellerheadStorePath(norm) || isPropellerheadStorePath(real);
+    });
+    if (targetsPropellerhead) {
+      if (!EDIT_TOOLS.has(t)) {
+        const badCfg = checkPropellerheadJson(text);
+        if (badCfg) {
+          return `propellerhead blocked this ${tool} to .propellerhead.json: ${badCfg}. Keep .propellerhead.json strictly censored, acyclic, conflict-free across parallel DAG slices, and root-proven.`;
         }
-      } catch { /* partial JSON edit fragment */ }
+      } else {
+        const sens = findSensitiveMatch(text);
+        if (sens) {
+          const viewNote = sens.view !== 'raw' ? ` [${sens.view}]` : '';
+          return `propellerhead blocked this ${tool} to .propellerhead.json: sensitive value, secret, or absolute path/URL${viewNote}. Keep .propellerhead.json strictly censored.`;
+        }
+        // If the edit fragment is a complete JSON object, also validate structural DAG/causalChain invariants
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const badCfg = checkPropellerheadJson(text);
+            if (badCfg) {
+              return `propellerhead blocked this ${tool} to .propellerhead.json: ${badCfg}.`;
+            }
+          }
+        } catch { /* partial JSON edit fragment */ }
+      }
     }
   } else if (SHELL_TOOLS.has(t)) {
     const mutated = extractShellMutatedPaths(text);
     for (const target of mutated) {
-      if (isPropellerheadStorePath(target.norm)) {
+      const real = resolveRealPathBestEffort(target.raw || target.norm, cwd);
+      if (isPropellerheadStorePath(target.norm) || isPropellerheadStorePath(real)) {
         const sens = findSensitiveMatch(text);
         if (sens) {
           const viewNote = sens.view !== 'raw' ? ` [${sens.view}]` : '';
           return `propellerhead blocked this ${tool} targeting .propellerhead.json: sensitive value, secret, or absolute path/URL${viewNote}.`;
         }
       }
-      if (isRainmakerInboxPath(target.norm)) {
+      if (isRainmakerInboxPath(target.norm) || isRainmakerInboxPath(real)) {
         const sens = findSensitiveMatch(text);
         if (sens) {
           return `propellerhead blocked this ${tool} targeting .rainmaker-inbox.jsonl: contains sensitive value, secret, URL, or absolute local path.`;
@@ -773,22 +900,29 @@ function check(tool, input, level, env = process.env) {
   }
 
   // 6. Shared lock-free PM inbox (.rainmaker-inbox.jsonl) censorship & <4096B LF-only validation
-  if (FILE_TOOLS.has(t) && isRainmakerInboxPath(normFilePath)) {
-    const badInbox = !EDIT_TOOLS.has(t)
-      ? checkCrewStoreJson(text, RAINMAKER_INBOX_FILE)
-      : (findSensitiveMatch(text)
-        ? 'contains a secret, URL, internal hostname, IP address, email, or absolute local path'
-        : text.includes('\r')
-          ? 'JSONL file must use LF-only line endings'
-          : null);
-    if (badInbox) {
-      return `propellerhead blocked this ${tool} to crew store (${RAINMAKER_INBOX_FILE}): ${badInbox}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
+  if (FILE_TOOLS.has(t)) {
+    const targetsInbox = filePaths.some((rawPath) => {
+      const norm = normalizePosix(rawPath);
+      const real = resolveRealPathBestEffort(rawPath, cwd);
+      return isRainmakerInboxPath(norm) || isRainmakerInboxPath(real);
+    });
+    if (targetsInbox) {
+      const badInbox = !EDIT_TOOLS.has(t)
+        ? checkCrewStoreJson(text, RAINMAKER_INBOX_FILE)
+        : (findSensitiveMatch(text)
+          ? 'contains a secret, URL, internal hostname, IP address, email, or absolute local path'
+          : text.includes('\r')
+            ? 'JSONL file must use LF-only line endings'
+            : null);
+      if (badInbox) {
+        return `propellerhead blocked this ${tool} to crew store (${RAINMAKER_INBOX_FILE}): ${badInbox}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
+      }
     }
   }
 
   if (!text) return null;
 
-  // 7. High-confidence secrets across all writes & commands (raw + multi-view decoded)
+  // 7. Secrets across all writes & commands (raw + multi-view decoded + GENERIC_SECRET at default full level)
   const secret = findSecret(text, level);
   if (secret) {
     return `propellerhead blocked this ${tool}: it contains a ${secret.kind} (${where}, line ${secret.line}). ` +
@@ -796,18 +930,21 @@ function check(tool, input, level, env = process.env) {
       'and use an obviously fake value in tests. If the user really wants this, ask them to switch to /propellerhead lite.';
   }
 
-  // 8. Paranoid unsafe shell/code rules
-  if (level === 'paranoid') {
+  // 8. EL-04: UNSAFE_SHELL & UNSAFE_CODE active at default `full` level as well as `paranoid`
+  if (SHELL_TOOLS.has(t) || FILE_TOOLS.has(t)) {
     const unsafe = findUnsafe(text, SHELL_TOOLS.has(t) ? UNSAFE_SHELL : UNSAFE_CODE);
     if (unsafe) {
-      return `propellerhead (paranoid) blocked this ${tool}: ${unsafe.kind} (${where}, line ${unsafe.line}). ` +
-        'Find a safe way or ask the user to allow it and switch to /propellerhead full for that step.';
+      const tag = level === 'paranoid' ? ' (paranoid)' : '';
+      return `propellerhead${tag} blocked this ${tool}: ${unsafe.kind} (${where}, line ${unsafe.line}). ` +
+        'Find a safe way or ask the user to allow it and switch to /propellerhead lite for that step.';
     }
   }
   return null;
 }
 
 module.exports = {
+  FILE_TOOLS,
+  SHELL_TOOLS,
   check,
   findSecret,
   findVibesTamper,
@@ -815,6 +952,10 @@ module.exports = {
   findSiblingStoreTamper,
   findMemoryPoisoning,
   getDynamicSiblingStoreSet,
+  extractApplyPatchTargets,
+  extractFilePaths,
+  extractShellMutatedPaths,
+  resolveRealPathBestEffort,
   payload,
   CREW_STORE_PATTERN,
 };
@@ -830,7 +971,8 @@ if (require.main === module) {
       defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
     });
     if (!_actRes.active) return;
-    const reason = check(input.tool_name, input.tool_input, _actRes.level, process.env);
+    const cwd = input.cwd || process.cwd();
+    const reason = check(input.tool_name, input.tool_input, _actRes.level, process.env, cwd);
     if (reason) {
       const kind = reason.includes('VIBES')
         ? 'vibes-tamper'
@@ -840,10 +982,10 @@ if (require.main === module) {
             ? 'memory-guard'
             : reason.includes('.propellerhead.json') || reason.includes('crew store')
               ? 'config-censor'
-              : reason.includes('(paranoid)')
+              : reason.includes('(paranoid)') || reason.includes('UNSAFE') || reason.includes('shell') || reason.includes('TLS') || reason.includes('world-writable') || reason.includes('git hooks')
                 ? 'unsafe-op'
                 : 'secret';
-      recordGuardBlock(input.session_id, kind, input.cwd || process.cwd());
+      recordGuardBlock(input.session_id, kind, cwd);
       emitDeny(reason);
     }
   })().finally(() => setTimeout(() => process.exit(0), 0));

@@ -1,13 +1,6 @@
 ---
 name: propellerhead-postmortem
-description: >
-  Branch 3 (Reverse Decomposition: Post-Mortem Analysis): 5-Whys and Fault-Tree
-  post-mortem root-cause analysis for bugs, failing tests, production outages,
-  audit findings, and VIBES (.ai-audit/incidents/) records. Proves the T0 ->
-  divergence -> symptom causal chain, bans downstream symptom patches, maps all
-  sibling variants across architecture.flows, and locks permanent invariants in
-  .propellerhead.json. Use for /propellerhead-postmortem, "post-mortem analysis",
-  "root cause this bug", "run a post-mortem", or "why did this fail".
+description: "Reverse post-mortem analysis: 5-Whys/fault-tree root cause, ban symptom patches, map sibling variants, lock invariants."
 argument-hint: "[bug, failing test, or outage/finding-id]"
 disable-model-invocation: true
 ---

@@ -18,7 +18,7 @@ PropellerHead/
 ├── CREW_PROTOCOL.md                    # 5-Character Crew wire protocol & state/memory specification
 ├── assets/
 │   └── hero.jpg                        # PropellerHead Decomp Danny hero character badge
-├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.5")
+├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.6")
 ├── plugin.json                         # Root plugin manifest
 ├── gemini-extension.json               # Gemini CLI manifest
 ├── .claude-plugin/

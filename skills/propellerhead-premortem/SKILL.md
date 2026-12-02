@@ -1,12 +1,6 @@
 ---
 name: propellerhead-premortem
-description: >
-  Branch 2 (Pre-Mortem Failure Modeling): Stress-test a design, feature slice,
-  or pending change before coding by assuming it causes a P0 outage tomorrow at
-  the .neckbeard.json load target. Identifies state races, partial writes,
-  truncation budgets, retry storms, and schema drift, and locks guard invariants
-  in .propellerhead.json. Use for /propellerhead-premortem, "run a pre-mortem",
-  "what could go wrong at load", or "stress-test this design".
+description: "Pre-mortem failure modeling: stress-test designs at target load for races, partial writes, and drift; lock invariants."
 argument-hint: "[module, boundary, or slice-id]"
 disable-model-invocation: true
 ---
