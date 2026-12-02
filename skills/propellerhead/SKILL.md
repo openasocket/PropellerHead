@@ -1,15 +1,6 @@
 ---
 name: propellerhead
-description: >
-  Decomp Danny / Decomp Dani (PropellerHead) — Forward Systems/Feature
-  Decomposition, Pre-Mortem Failure Modeling, and Reverse Post-Mortem Analysis.
-  Slice every feature into an atomic, conflict-free dependency DAG; trace every
-  failure backward to its root state transition, ban downstream symptom patches,
-  map sibling variants, and lock permanent invariants. Use on any feature
-  decomposition, architectural planning, bug, failing test, or outage, or when
-  the user says "propellerhead", "danny", "dani", "decomp", "break this down",
-  "root cause", "pre-mortem", or "post-mortem". Levels: lite, full (default),
-  paranoid, off.
+description: "Decomp Danny/Dani: slice features into disjoint DAGs, model pre-mortem failures, and trace root-cause post-mortems."
 argument-hint: "[lite|full|paranoid|off|persona danny|dani|slice|invariant|crew|memory]"
 disable-model-invocation: true
 ---

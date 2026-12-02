@@ -22,6 +22,21 @@ function makeStandaloneEnv(extra = {}) {
   delete env.PROPELLERHEAD_GUARD;
   delete env.PROPELLERHEAD_SUBAGENTS;
   delete env.CREW_SESSION_STATE_DIR;
+  for (const k of [
+    'CREW_HARNESS',
+    'CLAUDE_PLUGIN_ROOT', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
+    'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_CI',
+    'GROK_SESSION_ID', 'GROK_WORKSPACE_ROOT', 'GROK_HOOK_EVENT',
+    'ANTIGRAVITY_CLI', 'ANTIGRAVITY_AGENT', 'AGY_SESSION_ID',
+    'CURSOR_PLUGIN_ROOT', 'CURSOR_TRACE_ID',
+    'COPILOT_CLI', 'GITHUB_COPILOT_CLI',
+    'GEMINI_CLI', 'GEMINI_EXTENSION_ROOT',
+    'PI_CODING_AGENT_DIR', 'OMP_SESSION_ID',
+    'OPENCODE_SESSION_ID', 'KILO_SESSION_ID',
+    'CREW_APP', 'CREW_RUN_ID',
+  ]) {
+    delete env[k];
+  }
   Object.assign(env, extra);
   return { tmpHome, env };
 }

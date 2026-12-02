@@ -1,14 +1,6 @@
 ---
 name: propellerhead-memory
-description: >
-  Unified $CREW_CONFIG_DIR (~/.config/crew) 3-Tier Memory Inspector for
-  PropellerHead (Decomp Danny / Decomp Dani): inspect, pin, unpin, edit, forget,
-  and reset across Tier-1 bounded buckets (preferences.jsonl, insights.jsonl,
-  learned-skills/<slug>.md, dead-ends.jsonl), Tier-2 team/enclave shared memory,
-  and Tier-3 grpo-signals.jsonl, while auditing Hard Compliance Compartment Wall
-  isolation (enclaves/<enclave-id>/) and Anti-Memory-Poisoning Gate (Memory Write
-  Authority) integrity. Use for /propellerhead-memory, "inspect memory", "pin
-  preference", "forget memory", "reset memory", or "audit enclave wall".
+description: "Unified $CREW_CONFIG_DIR 3-tier memory inspector: inspect, pin, edit, forget, reset, and audit enclave/poisoning walls."
 argument-hint: "[inspect [bucket]|pin <bucket> <id>|unpin <bucket> <id>|edit <bucket> <id> <text>|forget <bucket> <id>|reset [bucket] [--keep-pinned]]"
 disable-model-invocation: true
 ---
