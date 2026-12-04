@@ -7,8 +7,16 @@
 const fs = require('fs');
 const path = require('path');
 const { getHomeDir, resolveCrewConfigDir } = require('./ensemble');
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  readRegularFileBounded,
+  parseJsonPlainObject,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 
 const VALID_TOOLING_MODES = new Set(['auto', 'enabled', 'disabled']);
+const SAFE_WIN_EXE_EXTS = new Set(['.exe', '.cmd', '.bat']);
 const SLOPTIMIZE_PROMPT_REL = 'prompts/sloptimize.md';
 const GRAPH_NAVIGATION_PROMPT_REL = 'prompts/graph-navigation.md';
 const MAX_CONFIG_BYTES = 256 * 1024;
@@ -59,6 +67,7 @@ function validatePromptPath(candidatePath, expectedBasename) {
   if (CONTROL_CHAR_RE.test(candidatePath)) return null;
   if (expectedBasename && path.basename(candidatePath) !== expectedBasename) return null;
   try {
+    assertNoAncestorSymlinks(candidatePath, 'prompt path');
     const st = fs.lstatSync(candidatePath);
     if (st.isSymbolicLink() || !st.isFile()) return null;
     return candidatePath;
@@ -70,13 +79,10 @@ function validatePromptPath(candidatePath, expectedBasename) {
 function readSafeJsonFile(filePath, maxBytes = MAX_CONFIG_BYTES) {
   if (typeof filePath !== 'string' || !filePath) return null;
   try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) return null;
-    if (st.size > maxBytes) return null;
-    const raw = fs.readFileSync(filePath, 'utf8');
-    if (Buffer.byteLength(raw, 'utf8') > maxBytes) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    const st = assertNotSymlinkIfExists(filePath, 'tooling config');
+    if (!st) return null;
+    const raw = readRegularFileBounded(filePath, maxBytes, 'tooling config');
+    return parseJsonPlainObject(raw, 'tooling config');
   } catch {
     return null;
   }
@@ -198,6 +204,7 @@ function persistStandaloneToolingConfig(tooling, options = {}) {
   if (fs.existsSync(configPath) && fs.lstatSync(configPath).isSymbolicLink()) {
     throw new Error(`Refusing to overwrite symlinked config file: ${configPath}`);
   }
+  assertNoAncestorSymlinks(configPath, 'tooling config');
 
   const existing = readSafeJsonFile(configPath) || {};
   const merged = {
@@ -212,9 +219,7 @@ function persistStandaloneToolingConfig(tooling, options = {}) {
   };
 
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  const tmpPath = path.join(configDir, `.config.${process.pid}.${Date.now()}.tmp`);
-  fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, configPath);
+  writeAtomicNoFollow(configPath, JSON.stringify(merged, null, 2) + '\n', 'tooling config', 0o600);
 
   return {
     ok: true,
@@ -234,7 +239,12 @@ function findExecutableOnPath(binaryName, env = process.env) {
   const sep = isWin ? ';' : ':';
   const dirs = rawPath.split(sep).filter(Boolean);
   const exts = isWin
-    ? (safeEnv.PATHEXT ? String(safeEnv.PATHEXT).split(';').filter(Boolean) : ['.exe', '.cmd', '.bat'])
+    ? (safeEnv.PATHEXT
+        ? String(safeEnv.PATHEXT)
+            .split(';')
+            .map((e) => e.trim())
+            .filter((e) => e && SAFE_WIN_EXE_EXTS.has(e.toLowerCase()))
+        : ['.exe', '.cmd', '.bat'])
     : [''];
 
   for (const dir of dirs) {
@@ -244,7 +254,8 @@ function findExecutableOnPath(binaryName, env = process.env) {
         const st = fs.statSync(candidate);
         if (!st.isFile()) continue;
         if (isWin) return candidate;
-        if ((st.mode & 0o111) !== 0) return candidate;
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
       } catch {
         continue;
       }

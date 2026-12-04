@@ -258,6 +258,99 @@ test('applyAntigravityPluginMode and syncAntigravityGlobalRule fail closed on sy
       () => syncAntigravityGlobalRule(homeB, 'skills'),
       /Refusing symlinked or non-directory \.gemini/
     );
+
+    // 6. Nested symlink inside agents/ or agents.disabled/ is rejected before cpSync (external target untouched)
+    const extSentinel = path.join(tmpDir, 'external-secret.md');
+    fs.writeFileSync(extSentinel, 'ORIGINAL_EXTERNAL_CONTENT\n', 'utf8');
+
+    const pluginNestedAgents = path.join(tmpDir, 'plugin-nested-agents');
+    fs.mkdirSync(path.join(pluginNestedAgents, 'agents', 'nested'), { recursive: true });
+    fs.symlinkSync(extSentinel, path.join(pluginNestedAgents, 'agents', 'nested', 'escape.md'));
+    assert.throws(
+      () => applyAntigravityPluginMode(pluginNestedAgents, 'skills'),
+      /Refusing symlink in agents/
+    );
+    assert.strictEqual(fs.existsSync(path.join(pluginNestedAgents, 'agents.disabled')), false);
+    assert.strictEqual(fs.readFileSync(extSentinel, 'utf8'), 'ORIGINAL_EXTERNAL_CONTENT\n');
+
+    const pluginNestedDisabled = path.join(tmpDir, 'plugin-nested-disabled');
+    fs.mkdirSync(path.join(pluginNestedDisabled, 'agents.disabled', 'nested'), { recursive: true });
+    fs.symlinkSync(extSentinel, path.join(pluginNestedDisabled, 'agents.disabled', 'nested', 'escape.md'));
+    assert.throws(
+      () => applyAntigravityPluginMode(pluginNestedDisabled, 'agents'),
+      /Refusing symlink in agents\.disabled/
+    );
+    assert.strictEqual(fs.existsSync(path.join(pluginNestedDisabled, 'agents')), false);
+    assert.strictEqual(fs.readFileSync(extSentinel, 'utf8'), 'ORIGINAL_EXTERNAL_CONTENT\n');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('applyAntigravityPluginMode strips and restores "agents" in both plugin.json and .cursor-plugin/plugin.json', () => {
+  const tmpDir = makeTmpDir('ph-agy-manifest-');
+  try {
+    const pluginDir = path.join(tmpDir, 'plugin');
+    fs.mkdirSync(path.join(pluginDir, 'agents'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, '.cursor-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'agents', 'propellerhead.md'), '# agent\n', 'utf8');
+
+    const rootManifestPath = path.join(pluginDir, 'plugin.json');
+    const cursorManifestPath = path.join(pluginDir, '.cursor-plugin', 'plugin.json');
+    fs.writeFileSync(
+      rootManifestPath,
+      JSON.stringify({ name: 'propellerhead', skills: './skills', agents: './agents' }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      cursorManifestPath,
+      JSON.stringify({ name: 'propellerhead', skills: './skills', agents: './agents' }, null, 2) + '\n',
+      'utf8'
+    );
+
+    // 1. Switching to skills mode moves agents/ -> agents.disabled/ and strips "agents" from BOTH manifests
+    const toSkills = applyAntigravityPluginMode(pluginDir, 'skills');
+    assert.strictEqual(toSkills.changed, true);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents')), false);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents.disabled', 'propellerhead.md')), true);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(rootManifestPath, 'utf8')), 'agents'),
+      false
+    );
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(cursorManifestPath, 'utf8')), 'agents'),
+      false
+    );
+
+    // 2. Latent case: agents/ already removed in an earlier run, but manifest still has dangling "agents"
+    fs.writeFileSync(
+      rootManifestPath,
+      JSON.stringify({ name: 'propellerhead', skills: './skills', agents: './agents' }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      cursorManifestPath,
+      JSON.stringify({ name: 'propellerhead', skills: './skills', agents: './agents' }, null, 2) + '\n',
+      'utf8'
+    );
+    const healDangling = applyAntigravityPluginMode(pluginDir, 'skills');
+    assert.strictEqual(healDangling.changed, true);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(rootManifestPath, 'utf8')), 'agents'),
+      false
+    );
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(cursorManifestPath, 'utf8')), 'agents'),
+      false
+    );
+
+    // 3. Switching back to agents mode restores agents/ and restores "agents": "./agents" in BOTH manifests
+    const toAgents = applyAntigravityPluginMode(pluginDir, 'agents');
+    assert.strictEqual(toAgents.changed, true);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents', 'propellerhead.md')), true);
+    assert.strictEqual(fs.existsSync(path.join(pluginDir, 'agents.disabled')), false);
+    assert.strictEqual(JSON.parse(fs.readFileSync(rootManifestPath, 'utf8')).agents, './agents');
+    assert.strictEqual(JSON.parse(fs.readFileSync(cursorManifestPath, 'utf8')).agents, './agents');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

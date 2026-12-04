@@ -11,7 +11,14 @@
 
 const fs = require('fs');
 const path = require('path');
-const { createHash } = require('crypto');
+const { createHash, randomBytes } = require('crypto');
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  readRegularFileBounded,
+  parseJsonPlainObject,
+  appendLineNoFollow,
+} = require('../lib/fs-safe');
 const {
   crewConfigDir,
   atomicWriteFile,
@@ -451,7 +458,7 @@ function enforceCommercialMarkingGuard(paths, payload) {
 
 function generateRecordId(prefix) {
   const hash = createHash('sha256')
-    .update(`${prefix}:${Date.now()}:${Math.random()}`)
+    .update(`${prefix}:${Date.now()}:${randomBytes(8).toString('hex')}`)
     .digest('hex')
     .slice(0, 8);
   return `${prefix}-${hash}`;
@@ -478,19 +485,18 @@ function serializeJsonlLine(record) {
 }
 
 function readJsonlRecords(filePath) {
-  if (!fs.existsSync(filePath)) return [];
+  const st = assertNotSymlinkIfExists(filePath, 'memory jsonl');
+  if (!st) return [];
+  const raw = readRegularFileBounded(filePath, 4 * 1024 * 1024, 'memory jsonl');
   const out = [];
-  try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    for (const line of raw.split('\n')) {
-      const t = line.trim();
-      if (!t.startsWith('{')) continue;
-      try {
-        const parsed = JSON.parse(t);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) out.push(parsed);
-      } catch { /* skip malformed line */ }
-    }
-  } catch { /* unreadable */ }
+  for (const line of raw.split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(t);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) out.push(parsed);
+    } catch { /* skip malformed line */ }
+  }
   return out;
 }
 
@@ -552,36 +558,41 @@ function buildEnvelope(bucket, entry, paths) {
 }
 
 function readLearnedSkills(paths) {
-  if (!fs.existsSync(paths.learnedSkillsDir)) return [];
+  assertNoAncestorSymlinks(paths.learnedSkillsDir, 'learnedSkillsDir', paths.scopeRoot);
+  const dirStat = assertNotSymlinkIfExists(paths.learnedSkillsDir, 'learnedSkillsDir');
+  if (!dirStat) return [];
+  if (!dirStat.isDirectory()) {
+    throw new Error(`Refusing non-directory learnedSkillsDir: ${paths.learnedSkillsDir}`);
+  }
   const out = [];
-  try {
-    for (const ent of fs.readdirSync(paths.learnedSkillsDir)) {
-      if (!ent.endsWith('.md')) continue;
-      const slug = ent.slice(0, -3);
-      if (!SAFE_SLUG_RE.test(slug)) continue;
-      const fp = assertContainedPath(paths.learnedSkillsDir, path.join(paths.learnedSkillsDir, ent), 'learnedSkill');
-      const raw = fs.readFileSync(fp, 'utf8');
-      const pinned = /^pinned:\s*true$/im.test(raw);
-      const summaryMatch = raw.match(/^summary:\s*(.+)$/im);
-      const confMatch = raw.match(/^confidence:\s*([0-9.]+)$/im);
-      const updatedMatch = raw.match(/^lastConfirmedIso:\s*(.+)$/im);
-      const body = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
-      out.push({
-        id: slug,
-        slug,
-        personaId: PERSONA_ID,
-        bucket: 'learned-skills',
-        scope: paths.isRegulated ? `enclave:${paths.enclaveId}` : `commercial:${paths.teamSlug}`,
-        classification: paths.compartment,
-        pinned,
-        confidence: confMatch ? clamp01(Number(confMatch[1]), 0.8) : 0.8,
-        grpoScore: 0,
-        lastConfirmedIso: updatedMatch ? updatedMatch[1].trim() : new Date().toISOString(),
-        summary: summaryMatch ? summaryMatch[1].trim() : body.split('\n')[0].slice(0, 180),
-        body,
-      });
-    }
-  } catch { /* ignore */ }
+  for (const ent of fs.readdirSync(paths.learnedSkillsDir)) {
+    if (!ent.endsWith('.md')) continue;
+    const slug = ent.slice(0, -3);
+    if (!SAFE_SLUG_RE.test(slug)) continue;
+    const fp = assertContainedPath(paths.learnedSkillsDir, path.join(paths.learnedSkillsDir, ent), 'learnedSkill');
+    const st = assertNotSymlinkIfExists(fp, 'learnedSkill');
+    if (!st || !st.isFile()) continue;
+    const raw = readRegularFileBounded(fp, 64 * 1024, 'learnedSkill', paths.learnedSkillsDir);
+    const pinned = /^pinned:\s*true$/im.test(raw);
+    const summaryMatch = raw.match(/^summary:\s*(.+)$/im);
+    const confMatch = raw.match(/^confidence:\s*([0-9.]+)$/im);
+    const updatedMatch = raw.match(/^lastConfirmedIso:\s*(.+)$/im);
+    const body = raw.replace(/^---[\s\S]*?---\s*/, '').trim();
+    out.push({
+      id: slug,
+      slug,
+      personaId: PERSONA_ID,
+      bucket: 'learned-skills',
+      scope: paths.isRegulated ? `enclave:${paths.enclaveId}` : `commercial:${paths.teamSlug}`,
+      classification: paths.compartment,
+      pinned,
+      confidence: confMatch ? clamp01(Number(confMatch[1]), 0.8) : 0.8,
+      grpoScore: 0,
+      lastConfirmedIso: updatedMatch ? updatedMatch[1].trim() : new Date().toISOString(),
+      summary: summaryMatch ? summaryMatch[1].trim() : body.split('\n')[0].slice(0, 180),
+      body,
+    });
+  }
   return out;
 }
 
@@ -618,7 +629,9 @@ function saveMemoryRecord(bucket, entry, opts = {}) {
       const evict = existing.find((s) => !s.pinned);
       if (evict) {
         const evictPath = assertContainedPath(paths.learnedSkillsDir, path.join(paths.learnedSkillsDir, `${evict.slug}.md`), 'evictSkill');
-        try { fs.unlinkSync(evictPath); } catch { /* ignore */ }
+        try {
+          if (assertNotSymlinkIfExists(evictPath, 'evictSkill')) fs.unlinkSync(evictPath);
+        } catch { /* ignore */ }
       }
     }
 
@@ -680,8 +693,9 @@ function appendTeamCausalEdge(edge, opts = {}) {
     summary: edge && edge.summary ? edge.summary : `${edge.from || PERSONA_ID} -> ${edge.to || 'neckbeard'}: ${edge.relation || 'handoff'}`,
   }, paths);
   const line = serializeJsonlLine(record);
+  assertNoAncestorSymlinks(paths.causalGraphFile, 'causalGraphFile', paths.scopeRoot);
   fs.mkdirSync(path.dirname(paths.causalGraphFile), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(paths.causalGraphFile, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendLineNoFollow(paths.causalGraphFile, line, 'causalGraphFile', 0o600, paths.scopeRoot);
   return record;
 }
 
@@ -712,8 +726,9 @@ function recordGrpoSignal(signal, opts = {}) {
   if (paths.isRegulated) record.enclaveId = paths.enclaveId;
 
   const line = serializeJsonlLine(record);
+  assertNoAncestorSymlinks(paths.grpoSignalsFile, 'grpoSignalsFile', paths.scopeRoot);
   fs.mkdirSync(path.dirname(paths.grpoSignalsFile), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(paths.grpoSignalsFile, line + '\n', { encoding: 'utf8', mode: 0o600 });
+  appendLineNoFollow(paths.grpoSignalsFile, line, 'grpoSignalsFile', 0o600, paths.scopeRoot);
   return record;
 }
 
@@ -803,11 +818,11 @@ function inspectMemory(opts = {}) {
   const grpoNet = round4(grpoSignals.reduce((acc, s) => acc + (Number(s.delta ?? s.grpoScore) || 0), 0));
   const causalEdges = readJsonlRecords(paths.causalGraphFile);
   let canonTruth = null;
-  try {
-    if (fs.existsSync(paths.canonTruthFile)) {
-      canonTruth = JSON.parse(fs.readFileSync(paths.canonTruthFile, 'utf8'));
-    }
-  } catch { /* ignore */ }
+  const canonStat = assertNotSymlinkIfExists(paths.canonTruthFile, 'canonTruthFile');
+  if (canonStat) {
+    const rawCanon = readRegularFileBounded(paths.canonTruthFile, 1024 * 1024, 'canonTruthFile', paths.teamDir);
+    canonTruth = parseJsonPlainObject(rawCanon, 'canonTruthFile');
+  }
 
   const activeBuckets = filterBucket ? [filterBucket] : BUCKETS;
   const lines = [
@@ -855,8 +870,9 @@ function setPinMemory(bucket, id, pinned, opts = {}) {
   if (normalized === 'learned-skills') {
     const slug = validateStrictSlug(String(id || ''), 'learnedSkillSlug');
     const fp = assertContainedPath(paths.learnedSkillsDir, path.join(paths.learnedSkillsDir, `${slug}.md`), 'learnedSkill');
-    if (!fs.existsSync(fp)) return { found: false, bucket: normalized, id: slug };
-    let raw = fs.readFileSync(fp, 'utf8');
+    const st = assertNotSymlinkIfExists(fp, 'learnedSkill');
+    if (!st) return { found: false, bucket: normalized, id: slug };
+    let raw = readRegularFileBounded(fp, 64 * 1024, 'learnedSkill', paths.learnedSkillsDir);
     if (/^pinned:\s*(?:true|false)$/im.test(raw)) {
       raw = raw.replace(/^pinned:\s*(?:true|false)$/im, `pinned: ${Boolean(pinned)}`);
     } else {
@@ -899,7 +915,8 @@ function editMemory(bucket, id, newSummary, opts = {}) {
   if (normalized === 'learned-skills') {
     const slug = validateStrictSlug(String(id || ''), 'learnedSkillSlug');
     const fp = assertContainedPath(paths.learnedSkillsDir, path.join(paths.learnedSkillsDir, `${slug}.md`), 'learnedSkill');
-    if (!fs.existsSync(fp)) return { found: false, bucket: normalized, id: slug };
+    const st = assertNotSymlinkIfExists(fp, 'learnedSkill');
+    if (!st) return { found: false, bucket: normalized, id: slug };
     const existing = readLearnedSkills(paths).find((s) => s.slug === slug);
     return {
       found: true,
@@ -931,7 +948,8 @@ function forgetMemory(bucket, id, opts = {}) {
   if (normalized === 'learned-skills') {
     const slug = validateStrictSlug(String(id || ''), 'learnedSkillSlug');
     const fp = assertContainedPath(paths.learnedSkillsDir, path.join(paths.learnedSkillsDir, `${slug}.md`), 'learnedSkill');
-    if (!fs.existsSync(fp)) return { removed: false, bucket: normalized, id: slug };
+    const st = assertNotSymlinkIfExists(fp, 'learnedSkill');
+    if (!st) return { removed: false, bucket: normalized, id: slug };
     fs.unlinkSync(fp);
     return { removed: true, bucket: normalized, id: slug };
   }
@@ -973,7 +991,7 @@ function resetMemory(opts = {}) {
     }
 
     const filePath = paths.buckets[b];
-    if (!fs.existsSync(filePath)) continue;
+    if (!assertNotSymlinkIfExists(filePath, 'memory jsonl')) continue;
     const records = readJsonlRecords(filePath);
     const kept = keepPinned ? records.filter((r) => r.pinned) : [];
     removedCount += records.length - kept.length;

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "propellerhead",
   "handle": "PropellerHead",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "kind": "universal",
   "squad": "build",
   "pipelinePriority": 30,
@@ -35,5 +35,11 @@
   ],
   "memoryNamespace": "memory/agents/propellerhead",
   "enclaveAware": true,
-  "installerScript": "scripts/install-all.js"
+  "installerScript": "scripts/install-all.js",
+  "installerTargets": {
+    "schemaVersion": 1,
+    "flag": "--harness",
+    "format": "csv",
+    "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  }
 }
