@@ -242,7 +242,9 @@ const SKILL = path.join(__dirname, '..', 'skills', 'propellerhead', 'SKILL.md');
 function rules(level, persona = DEFAULT_PERSONA) {
   let body;
   try {
-    body = readRegularFileBounded(SKILL, 256 * 1024, 'SKILL.md', path.resolve(__dirname, '..')).replace(/^---[\s\S]*?---\s*/, '');
+    body = readRegularFileBounded(SKILL, 256 * 1024, 'SKILL.md', path.resolve(__dirname, '..'))
+      .replace(/\r\n/g, '\n')
+      .replace(/^---[\s\S]*?---\s*/, '');
   } catch {
     body = 'Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.';
   }
