@@ -1,6 +1,6 @@
 {
   "name": "propellerhead",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.",
   "license": "MIT",
@@ -16,5 +16,37 @@
     "test": "node --test test/*.test.js",
     "sync": "node scripts/install-all.js",
     "install:all": "node scripts/install-all.js"
-  }
+  },
+  "files": [
+    "AGENTS.md",
+    "CREW_PROTOCOL.md",
+    "INSTALL.md",
+    "LICENSE",
+    "README.md",
+    "SPEC.md",
+    "crew-persona.json",
+    "gemini-extension.json",
+    "plugin.json",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    ".crew/sparks.example.yaml",
+    ".cursor-plugin/",
+    ".github/copilot-instructions.md",
+    ".github/plugin/",
+    ".grok-plugin/",
+    ".opencode/",
+    "agents/",
+    "assets/badge.svg",
+    "assets/seal.svg",
+    "assets/favicon.ico",
+    "hooks/",
+    "lib/",
+    "pi-extension/",
+    "rules/",
+    "scripts/install-all.js",
+    "scripts/antigravity-mode.js",
+    "scripts/codex-config.js",
+    "scripts/cursor-sync.js",
+    "skills/"
+  ]
 }

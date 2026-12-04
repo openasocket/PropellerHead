@@ -132,6 +132,23 @@
         "hooks/prompt.js"
       ],
       "invariantId": "INV-03"
+    },
+    {
+      "id": "IR-03",
+      "classification": "unvalidated-edge",
+      "symptom": "Installer, TOML, SVG, Windows shim, and Antigravity mode paths risked symlink escapes, malformed configs, auto-pull surprises, and manifest drift",
+      "trigger": "Cross-harness installer sync, TOML array merging, SVG asset embedding, Windows shim generation, and Antigravity 1x mode toggling",
+      "rootMechanism": "Non-atomic reads/writes without nested O_NOFOLLOW checks, naive single-line TOML regex, unescaped SVG metadata, unsafe cmd quoting, and default-on auto-pull",
+      "symptomTrapRejected": "Do not add ad-hoc try/catch fallbacks around fs.cpSync or regex TOML patches without centralizing symlink-safe primitives and fail-closed parsers",
+      "variantsFound": [
+        "lib/fs-safe.js",
+        "scripts/install-all.js",
+        "scripts/antigravity-mode.js",
+        "scripts/cursor-sync.js",
+        "scripts/build-assets.py",
+        "hooks/tooling.js"
+      ],
+      "invariantId": "INV-07"
     }
   ],
   "invariants": [
@@ -170,6 +187,12 @@
       "module": "skills",
       "rule": "Standalone instructions include a compact (<= 4-line) validate-environment-first lazy-load pointer for sloptimize.md and graph-navigation.md honoring ST_DISABLED=1 and tri-state CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE + CLI flags (--sloptimize/--no-sloptimize, --graph-nav/--no-graph-nav) with zero eager full-guide bloat or local home paths, and .gitignore ignores /rustygraphify-out/ and /.sloptimize/.",
       "testFile": "test/graph-nav.test.js"
+    },
+    {
+      "id": "INV-07",
+      "module": "scripts",
+      "rule": "Installer and sync paths enforce nested symlink refusal, bounded O_NOFOLLOW reads, atomic O_EXCL writes with .tmp cleanup, strict multiline TOML/XML/cmd validation, fail-closed JSON isolation, opt-in --pull, POSIX X_OK/safe PATHEXT lookup, and 9-harness manifest/package parity.",
+      "testFile": "test/hardening.test.js"
     }
   ]
 }

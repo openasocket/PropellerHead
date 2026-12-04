@@ -10,7 +10,9 @@ Hero Banners, GitHub Repo Pill Badges, and Verification Seals in both:
 import base64
 import os
 import sys
+import xml.etree.ElementTree as ET
 from collections import deque
+from xml.sax.saxutils import escape as xml_escape
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -19,18 +21,48 @@ OPTIONS = os.path.join(ASSETS, "options")
 
 
 def load_mono_font(size, bold=True):
+    linux_bold = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf",
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+    ]
+    linux_reg = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf",
+    ]
+    win_bold = [
+        "C:\\Windows\\Fonts\\consolab.ttf",
+        "C:\\Windows\\Fonts\\consola.ttf",
+        "C:\\Windows\\Fonts\\courbd.ttf",
+        "C:\\Windows\\Fonts\\cour.ttf",
+    ]
+    win_reg = [
+        "C:\\Windows\\Fonts\\consola.ttf",
+        "C:\\Windows\\Fonts\\consolab.ttf",
+        "C:\\Windows\\Fonts\\cour.ttf",
+        "C:\\Windows\\Fonts\\courbd.ttf",
+    ]
     candidates = [
         "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Menlo.ttc",
         "/System/Library/Fonts/Monaco.ttf",
         "/Library/Fonts/Courier New Bold.ttf" if bold else "/Library/Fonts/Courier New.ttf",
+        *(linux_bold if bold else linux_reg),
+        *(win_bold if bold else win_reg),
     ]
     for path in candidates:
         if os.path.exists(path):
             try:
                 return ImageFont.truetype(path, size)
-            except Exception:
-                continue
+            except OSError as exc:
+                print(f"Warning: failed to load font {path}: {exc}", file=sys.stderr)
     return ImageFont.load_default()
 
 
@@ -487,16 +519,34 @@ def render_repo_seal(sticker_rgba, clean_rgba=None, variant=1, theme="dark"):
     return img
 
 
+def xml_attr_escape(text):
+    return xml_escape(str(text), {'"': '&quot;', "'": '&apos;'})
+
+
+def xml_comment(text):
+    value = str(text)
+    if "--" in value or value.endswith("-"):
+        raise ValueError("Invalid XML comment: must not contain '--' or end with '-'")
+    return f"<!-- {value} -->"
+
+
 def embed_png_in_svg(png_path, svg_path, width, height, view_w, view_h, title, aria):
     with open(png_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("ascii")
+    w = int(width)
+    h = int(height)
+    vw = int(view_w)
+    vh = int(view_h)
+    safe_aria = xml_attr_escape(aria)
+    safe_title = xml_escape(str(title))
     svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {view_w} {view_h}" role="img" aria-label="{aria}">\n'
-        f"  <title>{title}</title>\n"
-        f'  <image href="data:image/png;base64,{b64}" x="0" y="0" width="{view_w}" height="{view_h}"/>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+        f'viewBox="0 0 {vw} {vh}" role="img" aria-label="{safe_aria}">\n'
+        f"  <title>{safe_title}</title>\n"
+        f'  <image href="data:image/png;base64,{b64}" x="0" y="0" width="{vw}" height="{vh}"/>\n'
         f"</svg>\n"
     )
+    ET.fromstring(svg)
     with open(svg_path, "w", encoding="utf-8") as f:
         f.write(svg)
 
@@ -713,7 +763,7 @@ def main():
         182,
         660,
         316,
-        "Decomposed &amp; Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed",
+        "Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed",
         "Decomposed and Verified with PropellerHead: Clean Module Boundaries, Failure-Tested Design, Root-Cause Fixed, Repo-Wide Cleared",
     )
 

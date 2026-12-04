@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/post--mortem-Root--Proven%20Analysis%20(0%20Symptom%20Traps)-0d1b2a?style=flat-square&labelColor=08111d&color=f59e0b" alt="Root-Proven Analysis (0 Symptom Traps)">
   <img src="https://img.shields.io/badge/variants-Sibling%20Flow%20Scan%20%26%20Invariants-0d1b2a?style=flat-square&labelColor=08111d&color=2563eb" alt="Sibling Flow Scan & Invariants">
   <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20Local%20Telemetry-0d1b2a?style=flat-square&labelColor=08111d&color=38bdf8" alt="VIBES Audit & Local Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.0%20%C2%B7%20MIT-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.1.0 MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.7%20%C2%B7%20MIT-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.1.7 MIT"></a>
 </p>
 
 <p align="center">

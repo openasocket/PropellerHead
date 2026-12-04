@@ -938,6 +938,12 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
   assert.strictEqual(persona.memoryNamespace, 'memory/agents/propellerhead');
   assert.strictEqual(persona.enclaveAware, true);
   assert.strictEqual(persona.installerScript, 'scripts/install-all.js');
+  assert.deepStrictEqual(persona.installerTargets, {
+    schemaVersion: 1,
+    flag: '--harness',
+    format: 'csv',
+    harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
+  });
 
   // (b) scripts/install-all.js dry-run writes NOTHING and logs registry target cleanly
   const installer = require('../scripts/install-all');
@@ -974,6 +980,7 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
   assert.strictEqual(writtenDesc.id, 'propellerhead');
   assert.strictEqual(writtenDesc.pipelinePriority, 30);
   assert.strictEqual(writtenDesc.wireEnvelope, '[PROPELLERHEAD-SPEC]');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(writtenDesc, 'installerTargets'), false);
 
   const presRaw = fs.readFileSync(presPath, 'utf8');
   assert.ok(!presRaw.includes('\r'), 'presence.jsonl must be LF-only');
