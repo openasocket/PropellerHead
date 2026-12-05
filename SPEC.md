@@ -19,7 +19,7 @@ PropellerHead/
 ├── README.md                           # 8-section documentation, dual-adaptive hero/badges/seals, gates & FAQ
 ├── SPEC.md                             # This engineering specification
 ├── crew-persona.json                   # §4.5 self-describing drop-in persona descriptor + 9-harness installerTargets
-├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.8", bin: propellerhead-sync)
+├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.9", bin: propellerhead-sync)
 ├── plugin.json                         # Root plugin manifest (Antigravity / Grok; no hooks key)
 ├── gemini-extension.json               # Gemini CLI manifest (contextFileName: "AGENTS.md")
 ├── .claude-plugin/
@@ -171,3 +171,4 @@ PropellerHead/
 3. All `skills/*/SKILL.md` declare `disable-model-invocation: true`, and all `skills/*/agents/openai.yaml` declare `allow_implicit_invocation: false`.
 4. Zero local user paths (`/Users/...`, `/home/...`) or local workspace names in any tracked file.
 5. `node scripts/install-all.js --dry-run --json` and `npm pack --dry-run` succeed cleanly in CI across Ubuntu, macOS, and Windows.
+6. Persona, agent, and rule instructions (`AGENTS.md`, `skills/propellerhead/SKILL.md`, `agents/propellerhead.md`, `.github/copilot-instructions.md`, `rules/propellerhead.mdc`) enforce structured bulleted commit bodies + single-line `Crew:` trailers and explicit written Markdown release notes via `gh release create --notes`/`--notes-file` (never bare `--generate-notes`).

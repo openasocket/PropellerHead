@@ -156,6 +156,12 @@ test('core ruleset parity, line limits, required phrases, and forbidden terms', 
     'verifiable evidence',
     'compliment sandwiches',
     'social pressure',
+    'Git Commits & Releases',
+    'Crew: PropellerHead <https://thecrewis.here/propellerhead>',
+    'plan.gitTrailer',
+    '--generate-notes',
+    "## What's Changed",
+    '**Full Changelog**',
   ];
 
   for (const phrase of requiredPhrases) {
@@ -255,6 +261,14 @@ test('branch skills, subagents, and copilot instructions content', () => {
   assert.ok(copilot.includes('propellerhead-decomp'));
   assert.ok(copilot.includes('propellerhead-postmortem'));
   assert.ok(copilot.includes('propellerhead-memory'));
+  for (const rel of ['agents/propellerhead.md', '.github/copilot-instructions.md', 'rules/propellerhead.mdc']) {
+    const content = readText(rel);
+    assert.ok(content.includes('Crew: PropellerHead <https://thecrewis.here/propellerhead>'), `${rel} must enforce Crew: trailer`);
+    assert.ok(content.includes('plan.gitTrailer'), `${rel} must reference FlashMob plan.gitTrailer`);
+    assert.ok(content.includes('--generate-notes'), `${rel} must explicitly ban bare --generate-notes`);
+    assert.ok(content.includes("What's Changed"), `${rel} must require What's Changed in release notes`);
+    assert.ok(content.includes('Full Changelog'), `${rel} must require Full Changelog in release notes`);
+  }
   for (const skill of [
     'propellerhead',
     'propellerhead-decomp',
