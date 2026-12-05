@@ -1,0 +1,1590 @@
+'use strict';
+
+// Automated 6-field brief, RainMaker cutline, parallel worktree-isolation,
+// semantic/temporal coupling, INV-LLM-07 boundedness, and FlashMob plan verifier.
+
+const fs = require('fs');
+const path = require('path');
+
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  readRegularFileBounded,
+  parseJsonPlainObject,
+} = require('../lib/fs-safe');
+const {
+  MAX_OUTPUT_BYTES,
+  DEFAULT_MAX_READ_BYTES,
+  readJsonSafe,
+  writeOverflowArtifact,
+  compactPayload,
+} = require('./compact');
+const {
+  validateDagSlices,
+  sanitizeRelPath,
+  sanitizeText,
+} = require('../hooks/decomp');
+const { detectHarness } = require('../hooks/ensemble');
+const {
+  DEFAULT_GIT_WINDOW,
+  MAX_GIT_WINDOW,
+  DEFAULT_TOP,
+  MAX_TOP,
+  DEFAULT_MAX_GRAPH_BYTES,
+  normalizeRelPath,
+  loadRustyGraphifyGraph,
+  scanStaticNodeDependencies,
+  buildGraphModel,
+  computeModuleMetrics,
+  analyzeSliceBoundaries,
+  analyzeGitCoupling,
+  auditArchitecture,
+} = require('./arch-audit');
+
+const SCHEMA_VERSION = 'propellerhead.slice-verify.v1';
+const DEFAULT_SLICES_REL = '.propellerhead.json';
+const DEFAULT_RAINMAKER_REL = '.rainmaker.json';
+const DEFAULT_GRAPH_REL = path.join('rustygraphify-out', 'graph.json');
+
+const MAX_SLICE_MINUTES = 20;
+const MAX_REVIEW_ROUNDS = 3;
+const MAX_FLASHMOB_SLICES = 8;
+
+const VALID_FLASHMOB_HOSTS = Object.freeze([
+  'antigravity',
+  'claude',
+  'codex',
+  'cursor',
+  'grok',
+  'gemini',
+  'copilot',
+  'pi',
+  'opencode',
+  'crew',
+]);
+const VALID_FLASHMOB_HOST_SET = new Set(VALID_FLASHMOB_HOSTS);
+
+const OWNER_TO_FLASHMOB_LANE = Object.freeze({
+  rainmaker: 'value',
+  propellerhead: 'decompose',
+  neckbeard: 'implement',
+  hipster: 'experience',
+  edgelord: 'audit',
+  infrasmith: 'infra',
+  redline: 'policy',
+  userchamp: 'support',
+  storyteller: 'narrative',
+  cloutchaser: 'growth',
+  measureup: 'metrics',
+  dealmaker: 'sales',
+});
+
+const VALID_FLASHMOB_LANES = new Set(Object.values(OWNER_TO_FLASHMOB_LANE));
+const READ_ONLY_FLASHMOB_LANES = new Set(['value', 'audit', 'policy']);
+const ISOLATION_ENV_VARS = Object.freeze(['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR']);
+
+const VAGUE_COMMAND_SET = new Set([
+  'tbd',
+  'todo',
+  'none',
+  'n/a',
+  'na',
+  'manual',
+  'manual check',
+  'looks good',
+  'lgtm',
+  'pass',
+  'ok',
+]);
+
+// Parallel doneWhenCommand static-lint rules
+const SERVER_CMD_PATTERNS = [
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview|serve)\b/i,
+  /\b(?:vite|next\s+dev|nuxt\s+dev|astro\s+dev|webpack-dev-server|webpack\s+serve|parcel|storybook|tauri\s+dev|electron|nodemon|uvicorn|gunicorn|flask\s+run|http-server|live-server)\b/i,
+  /\brails\s+s(?:erver)?\b/i,
+  /\bmanage\.py\s+runserver\b/i,
+  /\bserve\s+/i,
+  /\bnode\s+[^\n;]*server(?:\.[cm]?[jt]s)?\b/i,
+  /(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:(?:1420|3000|3001|4000|4173|5173|8000|8080|8787|9222)\b/,
+  /--port(?:=|\s+)\d+/i,
+  /\bPORT=\d+\b/,
+];
+
+const E2E_INTEGRATION_PATTERNS = [
+  /\b(?:playwright|cypress|puppeteer|webdriver|wdio|selenium|testcafe|supertest|testcontainers)\b/i,
+  /\bdocker[- ]compose\s+up\b/i,
+  /\be2e\b/i,
+  /\bintegration\b/i,
+  /\btest:(?:e2e|int|integration)\b/i,
+  /(?:test|tests|spec)\/(?:e2e|integration)\b/i,
+];
+
+const DB_MIGRATION_PATTERNS = [
+  /\bprisma\s+(?:migrate|db\s+(?:push|seed|reset))\b/i,
+  /\bdrizzle-kit\b/i,
+  /\bknex\s+migrate\b/i,
+  /\btypeorm\s+migration\b/i,
+  /\bsequelize\s+db:migrate\b/i,
+  /\balembic\s+(?:upgrade|downgrade)\b/i,
+  /\bflyway\b/i,
+  /\bliquibase\b/i,
+  /\bsqlx\s+migrate\b/i,
+  /\bdiesel\s+migration\b/i,
+  /\bgoose\s+(?:up|down)\b/i,
+  /\batlas\s+migrate\b/i,
+  /\b(?:rails|rake)\s+db:migrate\b/i,
+  /\bmanage\.py\s+migrate\b/i,
+  /\bdb:(?:migrate|push|reset|seed)\b/i,
+  /\bmigrate:(?:up|down)\b/i,
+  /\bsqlite3\b/i,
+  /\bpsql\b/i,
+  /\bmysql\b/i,
+  /\bmongosh\b/i,
+  /\bredis-cli\b/i,
+  /\.(?:sqlite|sqlite3|db)\b/i,
+];
+
+const NETWORK_DB_PATTERN = /\b(?:psql|mysql|mongosh|redis-cli|docker[- ]compose\s+up)\b/i;
+const HARDCODED_TMP_PATTERN = /(?:^|[\s=:'"])(?:\/tmp\/|\/var\/tmp\/|TMPDIR=\/tmp\b)/;
+
+function compareCodeUnits(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function resolveUserPath(inputPath, rootDir) {
+  if (typeof inputPath !== 'string' || !inputPath.trim() || /[\r\n\0]/.test(inputPath)) {
+    throw new Error(`Invalid file path: ${String(inputPath)}`);
+  }
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  if (path.isAbsolute(inputPath)) {
+    return path.resolve(inputPath);
+  }
+  const resolved = path.resolve(resolvedRoot, inputPath);
+  const rel = path.relative(resolvedRoot, resolved);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Refusing relative path escaping root: ${inputPath}`);
+  }
+  return resolved;
+}
+
+function computeStopDir(targetPath, rootDir) {
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  const resolvedTarget = path.resolve(targetPath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    return resolvedRoot;
+  }
+  return null;
+}
+
+function loadSlicesInput(options, resolvedRoot) {
+  if (Array.isArray(options.slices)) {
+    return {
+      configured: options.slices.length > 0,
+      slices: options.slices,
+      source: 'inline',
+      rawIsArray: true,
+    };
+  }
+
+  if (options.slicesPath) {
+    const resolved = resolveUserPath(options.slicesPath, resolvedRoot);
+    const stopDir = computeStopDir(resolved, resolvedRoot);
+    const raw = readRegularFileBounded(resolved, DEFAULT_MAX_READ_BYTES, 'slices file', stopDir);
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(`Invalid slices file: ${err && err.message ? err.message : String(err)}`);
+    }
+    if (Array.isArray(parsed)) {
+      return {
+        configured: parsed.length > 0,
+        slices: parsed,
+        source: normalizeRelPath(resolved, resolvedRoot) || path.basename(resolved),
+        rawIsArray: true,
+      };
+    }
+    if (!isPlainObject(parsed)) {
+      throw new Error('Invalid slices file: expected JSON object or slice array');
+    }
+    const slices = Array.isArray(parsed.dagSlices)
+      ? parsed.dagSlices
+      : (Array.isArray(parsed.slices) ? parsed.slices : []);
+    return {
+      configured: slices.length > 0,
+      slices,
+      source: normalizeRelPath(resolved, resolvedRoot) || path.basename(resolved),
+      rawIsArray: false,
+    };
+  }
+
+  const defaultPath = path.join(resolvedRoot, DEFAULT_SLICES_REL);
+  const st = assertNotSymlinkIfExists(defaultPath, 'slices config');
+  if (!st) {
+    return {
+      configured: false,
+      slices: [],
+      source: null,
+      rawIsArray: false,
+    };
+  }
+  assertNoAncestorSymlinks(defaultPath, 'slices config', resolvedRoot);
+  const parsed = readJsonSafe(defaultPath, {
+    maxBytes: DEFAULT_MAX_READ_BYTES,
+    label: 'slices config',
+    stopDir: resolvedRoot,
+  });
+  const slices = Array.isArray(parsed.dagSlices)
+    ? parsed.dagSlices
+    : (Array.isArray(parsed.slices) ? parsed.slices : []);
+  return {
+    configured: slices.length > 0,
+    slices,
+    source: DEFAULT_SLICES_REL,
+    rawIsArray: false,
+  };
+}
+
+function normalizeCutlineList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (const item of rawList) {
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (s && !out.includes(s)) out.push(s);
+    } else if (item && typeof item === 'object') {
+      const candidate = item.item ?? item.rule ?? item.text ?? item.name ?? '';
+      const s = String(candidate || '').trim();
+      if (s && !out.includes(s)) out.push(s);
+    }
+  }
+  return out;
+}
+
+function loadRainmakerConfig(options, resolvedRoot) {
+  if (Array.isArray(options.cutline)) {
+    const cutline = normalizeCutlineList(options.cutline);
+    return {
+      configured: cutline.length > 0,
+      activeOutcome: typeof options.activeOutcome === 'string' ? options.activeOutcome.trim() : '',
+      cutline,
+      source: 'inline',
+    };
+  }
+
+  if (options.rainmakerPath) {
+    const resolved = resolveUserPath(options.rainmakerPath, resolvedRoot);
+    const stopDir = computeStopDir(resolved, resolvedRoot);
+    const parsed = readJsonSafe(resolved, {
+      maxBytes: DEFAULT_MAX_READ_BYTES,
+      label: 'rainmaker config',
+      stopDir,
+    });
+    const cutline = normalizeCutlineList(parsed.cutline);
+    return {
+      configured: true,
+      activeOutcome: typeof parsed.activeOutcome === 'string' ? parsed.activeOutcome.trim() : '',
+      cutline,
+      source: normalizeRelPath(resolved, resolvedRoot) || path.basename(resolved),
+    };
+  }
+
+  const defaultPath = path.join(resolvedRoot, DEFAULT_RAINMAKER_REL);
+  const st = assertNotSymlinkIfExists(defaultPath, 'rainmaker config');
+  if (!st) {
+    return {
+      configured: false,
+      activeOutcome: '',
+      cutline: [],
+      source: null,
+    };
+  }
+  assertNoAncestorSymlinks(defaultPath, 'rainmaker config', resolvedRoot);
+  const parsed = readJsonSafe(defaultPath, {
+    maxBytes: DEFAULT_MAX_READ_BYTES,
+    label: 'rainmaker config',
+    stopDir: resolvedRoot,
+  });
+  const cutline = normalizeCutlineList(parsed.cutline);
+  return {
+    configured: true,
+    activeOutcome: typeof parsed.activeOutcome === 'string' ? parsed.activeOutcome.trim() : '',
+    cutline,
+    source: DEFAULT_RAINMAKER_REL,
+  };
+}
+
+function getSliceId(slice) {
+  if (!slice || typeof slice !== 'object') return '';
+  return String(slice.sliceId || slice.id || '').trim();
+}
+
+function extractRawInScopeFiles(slice) {
+  if (!slice || typeof slice !== 'object') return [];
+  const raw = [];
+  if (Array.isArray(slice.filesInScope)) {
+    for (const f of slice.filesInScope) raw.push(String(f ?? ''));
+  }
+  if (Array.isArray(slice.files)) {
+    for (const f of slice.files) raw.push(String(f ?? ''));
+  }
+  const unique = [];
+  for (const item of raw) {
+    const trimmed = item.trim();
+    if (trimmed && !unique.includes(trimmed)) unique.push(trimmed);
+  }
+  return unique;
+}
+
+function normalizePathListForMatch(rawList, rootDir) {
+  const out = [];
+  for (const raw of Array.isArray(rawList) ? rawList : []) {
+    const s = String(raw ?? '').trim();
+    if (!s) continue;
+    const norm = normalizeRelPath(s, rootDir) || sanitizeRelPath(s) || s.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (norm && !out.includes(norm)) out.push(norm);
+  }
+  return out;
+}
+
+function pathsOverlapCaseInsensitive(pathA, pathB) {
+  const a = String(pathA || '').replace(/\/+$/, '').toLowerCase();
+  const b = String(pathB || '').replace(/\/+$/, '').toLowerCase();
+  if (!a || !b) return false;
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function buildAncestorsAndParallelMap(slices, dag) {
+  const byId = new Map();
+  const ids = [];
+  for (const s of slices) {
+    const id = getSliceId(s);
+    if (!id || byId.has(id)) continue;
+    ids.push(id);
+    byId.set(
+      id,
+      Array.isArray(s.dependsOn)
+        ? s.dependsOn.map((d) => String(d).trim()).filter(Boolean)
+        : []
+    );
+  }
+
+  const ancestors = new Map();
+  const visit = (id, stack = new Set()) => {
+    if (ancestors.has(id)) return ancestors.get(id);
+    const out = new Set();
+    if (stack.has(id)) return out;
+    stack.add(id);
+    for (const dep of byId.get(id) || []) {
+      if (!byId.has(dep)) continue;
+      out.add(dep);
+      for (const a of visit(dep, stack)) out.add(a);
+    }
+    stack.delete(id);
+    ancestors.set(id, out);
+    return out;
+  };
+  for (const id of ids) visit(id);
+
+  const parallelMap = new Map();
+  for (const id of ids) parallelMap.set(id, []);
+
+  for (let i = 0; i < ids.length; i += 1) {
+    for (let j = i + 1; j < ids.length; j += 1) {
+      const idA = ids[i];
+      const idB = ids[j];
+      const aAnc = ancestors.get(idA) || new Set();
+      const bAnc = ancestors.get(idB) || new Set();
+      const ordered = aAnc.has(idB) || bAnc.has(idA);
+      const sameDepth = dag.depths[idA] !== undefined && dag.depths[idA] === dag.depths[idB];
+      if (!ordered || sameDepth) {
+        parallelMap.get(idA).push(idB);
+        parallelMap.get(idB).push(idA);
+      }
+    }
+  }
+
+  for (const peers of parallelMap.values()) {
+    peers.sort(compareCodeUnits);
+  }
+
+  return { ancestors, parallelMap };
+}
+
+function detectExtendedPathConflicts(slices, dag, parallelMap, rootDir) {
+  const fileCollisions = [...(Array.isArray(dag.fileCollisions) ? dag.fileCollisions : [])];
+  const seenCollisions = new Set(
+    fileCollisions.map((c) => {
+      const pair = [c.sliceA, c.sliceB].sort(compareCodeUnits);
+      return `${pair[0]}\0${pair[1]}\0${String(c.file || '').toLowerCase()}`;
+    })
+  );
+
+  const scopeOverlaps = [...(Array.isArray(dag.scopeOverlaps) ? dag.scopeOverlaps : [])];
+  const seenOverlaps = new Set(
+    scopeOverlaps.map(
+      (o) => `${o.sliceId}\0${String(o.file || '').toLowerCase()}\0${String(o.forbiddenPath || '').toLowerCase()}`
+    )
+  );
+
+  const byId = new Map();
+  for (const s of slices) {
+    const id = getSliceId(s);
+    if (!id || byId.has(id)) continue;
+    byId.set(id, {
+      id,
+      inScope: normalizePathListForMatch(extractRawInScopeFiles(s), rootDir),
+      outScope: normalizePathListForMatch(s.filesOutOfScope, rootDir),
+    });
+  }
+
+  for (const entry of byId.values()) {
+    for (const f of entry.inScope) {
+      for (const forbidden of entry.outScope) {
+        if (pathsOverlapCaseInsensitive(f, forbidden)) {
+          const key = `${entry.id}\0${f.toLowerCase()}\0${forbidden.toLowerCase()}`;
+          if (!seenOverlaps.has(key)) {
+            seenOverlaps.add(key);
+            scopeOverlaps.push({
+              sliceId: entry.id,
+              file: f,
+              forbiddenPath: forbidden,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const ids = [...byId.keys()].sort(compareCodeUnits);
+  for (let i = 0; i < ids.length; i += 1) {
+    const a = byId.get(ids[i]);
+    const peers = new Set(parallelMap.get(a.id) || []);
+    for (let j = i + 1; j < ids.length; j += 1) {
+      const b = byId.get(ids[j]);
+      if (!peers.has(b.id)) continue;
+      for (const fa of a.inScope) {
+        for (const fb of b.inScope) {
+          if (pathsOverlapCaseInsensitive(fa, fb)) {
+            const pair = [a.id, b.id].sort(compareCodeUnits);
+            const label = fa.length <= fb.length ? fa : fb;
+            const key = `${pair[0]}\0${pair[1]}\0${label.toLowerCase()}`;
+            if (!seenCollisions.has(key)) {
+              seenCollisions.add(key);
+              fileCollisions.push({
+                sliceA: a.id,
+                sliceB: b.id,
+                file: fa === fb ? fa : `${fa} <-> ${fb}`,
+                depthA: dag.depths[a.id],
+                depthB: dag.depths[b.id],
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fileCollisions.sort(
+    (a, b) =>
+      compareCodeUnits(a.sliceA, b.sliceA) ||
+      compareCodeUnits(a.sliceB, b.sliceB) ||
+      compareCodeUnits(a.file, b.file)
+  );
+  scopeOverlaps.sort(
+    (a, b) =>
+      compareCodeUnits(a.sliceId, b.sliceId) ||
+      compareCodeUnits(a.file, b.file) ||
+      compareCodeUnits(a.forbiddenPath, b.forbiddenPath)
+  );
+
+  return { fileCollisions, scopeOverlaps };
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function evaluateCutlineCompliance(slices, cutline, dagCutlineViolations = []) {
+  const violations = [];
+  const seen = new Set();
+
+  const pushViolation = (sliceId, cutlineItem) => {
+    const key = `${sliceId}\0${cutlineItem}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    violations.push({ sliceId, cutlineItem });
+  };
+
+  for (const v of Array.isArray(dagCutlineViolations) ? dagCutlineViolations : []) {
+    if (v && v.sliceId && v.cutlineItem) {
+      pushViolation(String(v.sliceId), String(v.cutlineItem));
+    }
+  }
+
+  if (Array.isArray(cutline) && cutline.length > 0) {
+    for (const s of slices) {
+      const sliceId = getSliceId(s) || '(unnamed)';
+      const filesText = extractRawInScopeFiles(s).join(' ');
+      const targetText = [
+        filesText,
+        String(s.goal || ''),
+        String(s.summary || ''),
+        String(s.contract || ''),
+        String(s.module || ''),
+        String(s.doneWhenCommand || ''),
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      for (const rawRule of cutline) {
+        const cleanRule = String(rawRule || '').trim();
+        if (!cleanRule) continue;
+        const phrase = cleanRule
+          .toLowerCase()
+          .replace(
+            /^(?:no|do\s+not\s+(?:build|add|include|implement)|skip|never\s+add|defer|exclude|out\s+of\s+scope:|cut:)\s+/i,
+            ''
+          )
+          .trim();
+        if (!phrase) continue;
+        if (phrase.length >= 4) {
+          if (targetText.includes(phrase)) {
+            pushViolation(sliceId, cleanRule);
+          }
+        } else if (phrase.length >= 2) {
+          const wordRe = new RegExp(`\\b${escapeRegExp(phrase)}\\b`, 'i');
+          if (wordRe.test(targetText)) {
+            pushViolation(sliceId, cleanRule);
+          }
+        }
+      }
+    }
+  }
+
+  violations.sort(
+    (a, b) =>
+      compareCodeUnits(a.sliceId, b.sliceId) ||
+      compareCodeUnits(a.cutlineItem, b.cutlineItem)
+  );
+
+  return violations;
+}
+
+function parseBudgetMinutes(budget) {
+  if (budget === null || budget === undefined) return null;
+  let text = '';
+  if (typeof budget === 'string') {
+    text = budget.trim();
+  } else if (isPlainObject(budget)) {
+    const minutesVal = Number(budget.minutes ?? budget.timeoutMinutes ?? budget.wallMinutes);
+    if (Number.isFinite(minutesVal) && minutesVal > 0) return minutesVal;
+    const secsVal = Number(budget.seconds ?? budget.timeoutSecs ?? budget.stuckTimeoutSecs);
+    if (Number.isFinite(secsVal) && secsVal > 0) return secsVal / 60;
+    text = String(budget.wall || budget.time || budget.duration || '').trim();
+  }
+  if (!text) return null;
+
+  let maxMinutes = null;
+  const re = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const val = Number(match[1]);
+    if (!Number.isFinite(val)) continue;
+    const unit = match[2].toLowerCase();
+    let minutes;
+    if (unit.startsWith('h')) minutes = val * 60;
+    else if (unit.startsWith('s')) minutes = val / 60;
+    else minutes = val;
+    if (maxMinutes === null || minutes > maxMinutes) {
+      maxMinutes = minutes;
+    }
+  }
+  return maxMinutes;
+}
+
+function hasNonEmptyBudget(budget) {
+  if (typeof budget === 'string') return budget.trim().length > 0;
+  if (typeof budget === 'number') return Number.isFinite(budget) && budget > 0;
+  if (isPlainObject(budget)) return Object.keys(budget).length > 0;
+  return false;
+}
+
+function validateSliceBriefs(slices) {
+  const briefViolations = [];
+  const boundedViolations = [];
+  const briefWarnings = [];
+
+  for (let idx = 0; idx < slices.length; idx += 1) {
+    const s = slices[idx];
+    if (!s || typeof s !== 'object' || Array.isArray(s)) {
+      briefViolations.push({
+        sliceId: `index:${idx}`,
+        code: 'invalid-slice-object',
+        field: 'slice',
+        detail: 'Slice entry must be a JSON object',
+      });
+      continue;
+    }
+
+    const sliceId = getSliceId(s) || `index:${idx}`;
+    if (!getSliceId(s)) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-sliceId',
+        field: 'sliceId',
+        detail: 'Slice is missing a non-empty sliceId (or id)',
+      });
+    }
+
+    // 1. goal
+    if (typeof s.goal !== 'string' || !s.goal.trim()) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-goal',
+        field: 'goal',
+        detail: '6-field brief requires a non-empty goal',
+      });
+    }
+
+    // 2. filesInScope (explicit array required by 6-field brief)
+    if (!Array.isArray(s.filesInScope) || s.filesInScope.length === 0) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-filesInScope',
+        field: 'filesInScope',
+        detail: '6-field brief requires a non-empty filesInScope array of repo-relative paths',
+      });
+    } else {
+      for (const rawPath of s.filesInScope) {
+        if (!sanitizeRelPath(String(rawPath ?? ''))) {
+          briefViolations.push({
+            sliceId,
+            code: 'invalid-filesInScope-path',
+            field: 'filesInScope',
+            detail: `Invalid or unsafe repo-relative path in filesInScope: ${String(rawPath ?? '')}`,
+          });
+        }
+      }
+    }
+
+    // 3. filesOutOfScope (explicit non-empty array required by 6-field brief)
+    if (!Array.isArray(s.filesOutOfScope) || s.filesOutOfScope.length === 0) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-filesOutOfScope',
+        field: 'filesOutOfScope',
+        detail: '6-field brief requires an explicit non-empty filesOutOfScope array',
+      });
+    } else {
+      for (const rawPath of s.filesOutOfScope) {
+        if (!sanitizeRelPath(String(rawPath ?? ''))) {
+          briefViolations.push({
+            sliceId,
+            code: 'invalid-filesOutOfScope-path',
+            field: 'filesOutOfScope',
+            detail: `Invalid or unsafe repo-relative path in filesOutOfScope: ${String(rawPath ?? '')}`,
+          });
+        }
+      }
+    }
+
+    // 4. doneWhenCommand
+    const cmd = typeof s.doneWhenCommand === 'string' ? s.doneWhenCommand.trim() : '';
+    if (!cmd) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-doneWhenCommand',
+        field: 'doneWhenCommand',
+        detail: '6-field brief requires an executable doneWhenCommand that exits 0',
+      });
+    } else if (/[\r\n\0]/.test(cmd) || VAGUE_COMMAND_SET.has(cmd.toLowerCase())) {
+      briefViolations.push({
+        sliceId,
+        code: 'invalid-doneWhenCommand',
+        field: 'doneWhenCommand',
+        detail: `doneWhenCommand must be a single-line executable verification command (got "${sanitizeText(cmd, 60)}")`,
+      });
+    }
+
+    // 5. budget
+    if (!hasNonEmptyBudget(s.budget)) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-budget',
+        field: 'budget',
+        detail: '6-field brief requires an explicit budget cap (e.g., "$1.50 / 20m")',
+      });
+    } else {
+      const budgetMinutes = parseBudgetMinutes(s.budget);
+      if (budgetMinutes !== null && budgetMinutes > MAX_SLICE_MINUTES) {
+        boundedViolations.push({
+          sliceId,
+          code: 'inv-llm-07-time-budget',
+          minutes: Math.round(budgetMinutes * 100) / 100,
+          limitMinutes: MAX_SLICE_MINUTES,
+          detail: `Slice budget duration (${budgetMinutes}m) exceeds ${MAX_SLICE_MINUTES}m INV-LLM-07 cap; re-slice smaller`,
+        });
+      }
+    }
+
+    // 6. reviewer
+    const reviewer = typeof s.reviewer === 'string' ? s.reviewer.trim() : '';
+    if (!reviewer) {
+      briefViolations.push({
+        sliceId,
+        code: 'missing-reviewer',
+        field: 'reviewer',
+        detail: '6-field brief requires an explicit target reviewer',
+      });
+    } else {
+      const owner = typeof s.owner === 'string' ? s.owner.trim().toLowerCase() : '';
+      if (owner && reviewer.toLowerCase() === owner) {
+        briefWarnings.push({
+          kind: 'self-reviewer',
+          sliceId,
+          detail: `Slice ${sliceId} sets reviewer equal to owner "${owner}"; prefer an independent cross-model-family verifier`,
+        });
+      }
+      const bFam = typeof s.builderModelFamily === 'string' ? s.builderModelFamily.trim().toLowerCase() : '';
+      const rFam = typeof s.reviewerModelFamily === 'string' ? s.reviewerModelFamily.trim().toLowerCase() : '';
+      if (bFam && rFam && bFam === rFam) {
+        briefWarnings.push({
+          kind: 'same-model-family-reviewer',
+          sliceId,
+          detail: `Slice ${sliceId} builder and reviewer share model family "${bFam}"; prefer cross-model-family reviewer when >= 2 families available`,
+        });
+      }
+    }
+
+    // Additional INV-LLM-07 stuck / review-round circuit-breaker checks
+    const stuckMin = Number(s.stuckMinutes);
+    const stuckSec = Number(s.stuckSeconds ?? s.stuckTimeoutSecs);
+    if (
+      (Number.isFinite(stuckMin) && stuckMin > MAX_SLICE_MINUTES) ||
+      (Number.isFinite(stuckSec) && stuckSec > MAX_SLICE_MINUTES * 60)
+    ) {
+      boundedViolations.push({
+        sliceId,
+        code: 'inv-llm-07-stuck-timeout',
+        limitMinutes: MAX_SLICE_MINUTES,
+        detail: `Slice ${sliceId} exceeds ${MAX_SLICE_MINUTES}m stuck cap (INV-LLM-07); stop and re-slice`,
+      });
+    }
+
+    const failedRounds = Number(s.failedReviewRounds ?? s.reviewRounds);
+    const maxRounds = Number(s.maxReviewRounds);
+    if (
+      (Number.isFinite(failedRounds) && failedRounds >= MAX_REVIEW_ROUNDS) ||
+      (Number.isFinite(maxRounds) && maxRounds > MAX_REVIEW_ROUNDS)
+    ) {
+      boundedViolations.push({
+        sliceId,
+        code: 'inv-llm-07-review-rounds',
+        limitRounds: MAX_REVIEW_ROUNDS,
+        detail: `Slice ${sliceId} reached >= ${MAX_REVIEW_ROUNDS} review rounds (INV-LLM-07); stop and re-slice`,
+      });
+    }
+  }
+
+  return { briefViolations, boundedViolations, briefWarnings };
+}
+
+function classifyIsolationRequirements(doneWhenCommand) {
+  const cmd = String(doneWhenCommand || '');
+  const categories = [];
+  const requiredVars = new Set();
+
+  if (SERVER_CMD_PATTERNS.some((re) => re.test(cmd))) {
+    categories.push('dev-server');
+    requiredVars.add('CREW_PORT_BASE');
+  }
+  if (E2E_INTEGRATION_PATTERNS.some((re) => re.test(cmd))) {
+    categories.push('integration-e2e');
+    requiredVars.add('CREW_PORT_BASE');
+    requiredVars.add('CREW_DB_PATH');
+    requiredVars.add('CREW_TMP_DIR');
+  }
+  if (DB_MIGRATION_PATTERNS.some((re) => re.test(cmd))) {
+    categories.push('db-migration');
+    requiredVars.add('CREW_DB_PATH');
+    if (NETWORK_DB_PATTERN.test(cmd)) {
+      requiredVars.add('CREW_PORT_BASE');
+    }
+  }
+  if (HARDCODED_TMP_PATTERN.test(cmd)) {
+    categories.push('hardcoded-tmp');
+    requiredVars.add('CREW_TMP_DIR');
+  }
+
+  return {
+    categories,
+    requiredVars: [...requiredVars].sort(compareCodeUnits),
+  };
+}
+
+function extractLiteralIsolationAssignments(doneWhenCommand) {
+  const cmd = String(doneWhenCommand || '');
+  const assignments = new Map();
+  for (const varName of ISOLATION_ENV_VARS) {
+    const re = new RegExp(`\\b${varName}=([^\\s;&|]+)`, 'g');
+    let match;
+    while ((match = re.exec(cmd)) !== null) {
+      const rawVal = match[1].replace(/^['"]|['"]$/g, '');
+      // Dynamic variable expansions like $SLOT or ${WORKTREE_ID} are slot-parameterized
+      if (rawVal && !rawVal.includes('$')) {
+        assignments.set(varName, rawVal);
+      }
+    }
+  }
+  return assignments;
+}
+
+function lintParallelWorktreeIsolation(slices, dag, parallelMap) {
+  const violations = [];
+  const sliceEntries = [];
+
+  for (const s of slices) {
+    const sliceId = getSliceId(s);
+    if (!sliceId) continue;
+    const peers = parallelMap.get(sliceId) || [];
+    if (peers.length === 0) continue;
+
+    const cmd = typeof s.doneWhenCommand === 'string' ? s.doneWhenCommand.trim() : '';
+    const { categories, requiredVars } = classifyIsolationRequirements(cmd);
+    const missingVars = requiredVars.filter((v) => !new RegExp(`\\b${v}\\b`).test(cmd));
+
+    if (missingVars.length > 0) {
+      violations.push({
+        sliceId,
+        code: 'missing-worktree-isolation',
+        depth: dag.depths[sliceId] ?? 0,
+        categories,
+        missingVars,
+        parallelPeers: peers,
+        detail: `Parallel slice ${sliceId} (${categories.join(', ')}) doneWhenCommand omits ${missingVars.join(', ')}`,
+      });
+    }
+
+    sliceEntries.push({
+      sliceId,
+      peers: new Set(peers),
+      assignments: extractLiteralIsolationAssignments(cmd),
+    });
+  }
+
+  // Flag parallel slices sharing identical literal isolation values (e.g., same static CREW_PORT_BASE=15000)
+  const seenDup = new Set();
+  for (let i = 0; i < sliceEntries.length; i += 1) {
+    for (let j = i + 1; j < sliceEntries.length; j += 1) {
+      const a = sliceEntries[i];
+      const b = sliceEntries[j];
+      if (!a.peers.has(b.sliceId)) continue;
+      for (const varName of ISOLATION_ENV_VARS) {
+        const valA = a.assignments.get(varName);
+        const valB = b.assignments.get(varName);
+        if (valA && valB && valA === valB) {
+          const pair = [a.sliceId, b.sliceId].sort(compareCodeUnits);
+          const key = `${pair[0]}\0${pair[1]}\0${varName}\0${valA}`;
+          if (seenDup.has(key)) continue;
+          seenDup.add(key);
+          violations.push({
+            sliceId: pair[0],
+            peerSliceId: pair[1],
+            code: 'duplicate-isolation-value',
+            depth: dag.depths[pair[0]] ?? 0,
+            categories: ['shared-isolation-literal'],
+            missingVars: [varName],
+            parallelPeers: [pair[1]],
+            detail: `Parallel slices ${pair[0]} and ${pair[1]} reuse identical literal ${varName}=${valA}`,
+          });
+        }
+      }
+    }
+  }
+
+  violations.sort(
+    (a, b) =>
+      compareCodeUnits(a.sliceId, b.sliceId) ||
+      compareCodeUnits(a.code, b.code)
+  );
+
+  return violations;
+}
+
+function runCouplingChecks(resolvedRoot, loadedSlices, options) {
+  const enableGit = options.gitCoupling !== false;
+
+  // Reuse auditArchitecture directly when CLI analyzers are enabled and slices come from a plain-object file on disk
+  if (
+    options.disableCliAnalyzers === false &&
+    loadedSlices.source &&
+    loadedSlices.source !== 'inline' &&
+    !loadedSlices.rawIsArray
+  ) {
+    const audit = auditArchitecture({
+      rootDir: resolvedRoot,
+      slicesPath: options.slicesPath || null,
+      graphPath: options.graphPath || null,
+      gitCoupling: enableGit,
+      window: options.window,
+      top: options.top,
+      enclave: Boolean(options.enclave),
+      env: options.env,
+      disableCliAnalyzers: false,
+    });
+    const couplings = audit.rawReport.sliceBoundaries.crossSliceCouplings || [];
+    const semanticWarnings = couplings.filter(
+      (c) => c.kind === 'parallel-import-coupling' || c.kind === 'reversed-dependency-order'
+    );
+    const temporalWarnings = couplings.filter((c) => c.kind === 'parallel-cochange-split');
+    return {
+      sources: audit.rawReport.sources,
+      gitCoupling: {
+        enabled: audit.rawReport.gitCoupling.enabled,
+        available: audit.rawReport.gitCoupling.available,
+        skipped: audit.rawReport.gitCoupling.skipped,
+        reason: audit.rawReport.gitCoupling.reason || null,
+        commitsAnalyzed: audit.rawReport.gitCoupling.commitsAnalyzed,
+      },
+      semanticWarnings,
+      temporalWarnings,
+      crossSliceCouplings: couplings,
+    };
+  }
+
+  const mergedNodes = new Set();
+  const mergedEdges = new Map();
+  const sources = [];
+  let graphLoadedFromRusty = false;
+  let rustyCrossFileEdges = 0;
+
+  if (options.graphPath) {
+    const resolvedGraph = resolveUserPath(options.graphPath, resolvedRoot);
+    const g = loadRustyGraphifyGraph(resolvedGraph, resolvedRoot, {
+      maxGraphBytes: options.maxGraphBytes ?? DEFAULT_MAX_GRAPH_BYTES,
+    });
+    graphLoadedFromRusty = true;
+    rustyCrossFileEdges = g.crossFileEdgeCount;
+    sources.push('rustygraphify');
+    for (const n of g.fileNodes) mergedNodes.add(n);
+    for (const [k, w] of g.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
+  } else {
+    const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
+    const st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+    if (st) {
+      assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
+      const g = loadRustyGraphifyGraph(defaultGraph, resolvedRoot, {
+        maxGraphBytes: options.maxGraphBytes ?? DEFAULT_MAX_GRAPH_BYTES,
+      });
+      graphLoadedFromRusty = true;
+      rustyCrossFileEdges = g.crossFileEdgeCount;
+      sources.push('rustygraphify');
+      for (const n of g.fileNodes) mergedNodes.add(n);
+      for (const [k, w] of g.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
+    }
+  }
+
+  if (options.forceStaticFallback === true || (!options.graphPath && (!graphLoadedFromRusty || rustyCrossFileEdges === 0))) {
+    const stGraph = scanStaticNodeDependencies(resolvedRoot, options);
+    sources.push('static-node');
+    for (const n of stGraph.fileNodes) mergedNodes.add(n);
+    for (const [k, w] of stGraph.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
+  }
+
+  const graphModel = buildGraphModel(mergedNodes, mergedEdges);
+  const metrics = computeModuleMetrics(graphModel);
+  const edgeSet = new Set(graphModel.edges.map((e) => `${e.from}\0${e.to}`));
+  const gitReport = enableGit
+    ? analyzeGitCoupling(resolvedRoot, metrics.fanInByFile, edgeSet, options)
+    : {
+        enabled: false,
+        available: false,
+        skipped: true,
+        reason: 'disabled',
+        commitsAnalyzed: 0,
+        coChangePairs: [],
+      };
+
+  const sliceBoundaries = analyzeSliceBoundaries(
+    loadedSlices.slices,
+    graphModel.edges,
+    gitReport.coChangePairs,
+    { rootDir: resolvedRoot }
+  );
+  const couplings = sliceBoundaries.crossSliceCouplings || [];
+  const semanticWarnings = couplings.filter(
+    (c) => c.kind === 'parallel-import-coupling' || c.kind === 'reversed-dependency-order'
+  );
+  const temporalWarnings = couplings.filter((c) => c.kind === 'parallel-cochange-split');
+
+  return {
+    sources,
+    gitCoupling: {
+      enabled: gitReport.enabled,
+      available: gitReport.available,
+      skipped: gitReport.skipped,
+      reason: gitReport.reason || null,
+      commitsAnalyzed: gitReport.commitsAnalyzed,
+    },
+    semanticWarnings,
+    temporalWarnings,
+    crossSliceCouplings: couplings,
+  };
+}
+
+function toSafeSlug(raw, fallback) {
+  const slug = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, 64)
+    .replace(/-+$/g, '');
+  if (/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(slug)) {
+    return slug;
+  }
+  return fallback;
+}
+
+function resolveFlashmobHost(options) {
+  if (options.host !== undefined && options.host !== null && String(options.host).trim() !== '') {
+    const normalized = String(options.host).trim().toLowerCase();
+    if (!VALID_FLASHMOB_HOST_SET.has(normalized)) {
+      throw new Error(`Invalid FlashMob host "${options.host}" (expected one of ${VALID_FLASHMOB_HOSTS.join(', ')})`);
+    }
+    return normalized;
+  }
+  const detected = detectHarness(options.env || process.env);
+  if (detected && VALID_FLASHMOB_HOST_SET.has(detected)) {
+    return detected;
+  }
+  return 'crew';
+}
+
+function resolveFlashmobLane(slice) {
+  const explicitLane = typeof slice.lane === 'string' ? slice.lane.trim().toLowerCase() : '';
+  if (explicitLane && VALID_FLASHMOB_LANES.has(explicitLane)) {
+    return explicitLane;
+  }
+  const owner = typeof slice.owner === 'string' ? slice.owner.trim().toLowerCase() : '';
+  if (owner && Object.prototype.hasOwnProperty.call(OWNER_TO_FLASHMOB_LANE, owner)) {
+    return OWNER_TO_FLASHMOB_LANE[owner];
+  }
+  return 'implement';
+}
+
+function buildFlashmobPlan(slices, dag, options = {}) {
+  const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  const host = resolveFlashmobHost(options);
+  const firstParent = slices.find((s) => s && typeof s.parentTaskId === 'string' && s.parentTaskId.trim());
+  const baseName =
+    options.name ||
+    (firstParent ? `${firstParent.parentTaskId}-slices` : `${path.basename(resolvedRoot)}-slices`);
+  const name = toSafeSlug(baseName, 'propellerhead-slices');
+
+  const ordered = [...slices].sort((a, b) => {
+    const idA = getSliceId(a);
+    const idB = getSliceId(b);
+    const depthA = dag && dag.depths && dag.depths[idA] !== undefined ? dag.depths[idA] : 0;
+    const depthB = dag && dag.depths && dag.depths[idB] !== undefined ? dag.depths[idB] : 0;
+    return (depthA - depthB) || compareCodeUnits(idA, idB);
+  });
+
+  const truncatedWave = ordered.length > MAX_FLASHMOB_SLICES;
+  const waveSlices = ordered.slice(0, MAX_FLASHMOB_SLICES);
+  const usedIds = new Set();
+
+  const mapped = waveSlices.map((s, idx) => {
+    const rawId = getSliceId(s) || `slice-${idx + 1}`;
+    let id = toSafeSlug(rawId, `slice-${idx + 1}`);
+    while (usedIds.has(id)) {
+      id = toSafeSlug(`${id}-${idx + 1}`, `slice-${idx + 1}`);
+    }
+    usedIds.add(id);
+
+    const lane = resolveFlashmobLane(s);
+    const rawFiles = extractRawInScopeFiles(s);
+    const owns = [];
+    for (const f of rawFiles) {
+      const clean = sanitizeRelPath(f) || normalizeRelPath(f, resolvedRoot);
+      if (clean && !owns.includes(clean)) owns.push(clean);
+    }
+    const writes = READ_ONLY_FLASHMOB_LANES.has(lane) ? false : (s.writes !== false);
+    const summary = sanitizeText(String(s.goal || s.contract || id), 160);
+    const doneWhen = sanitizeText(String(s.doneWhenCommand || ''), 200);
+
+    return {
+      id,
+      lane,
+      summary,
+      owns,
+      writes,
+      doneWhen,
+    };
+  });
+
+  return {
+    plan: {
+      name,
+      host,
+      slices: mapped,
+    },
+    truncatedWave,
+    totalInputSlices: ordered.length,
+  };
+}
+
+function verifySlices(options = {}) {
+  const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  const rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
+  if (!rootStat || !rootStat.isDirectory()) {
+    throw new Error(`Invalid root directory: ${resolvedRoot}`);
+  }
+
+  const rawTop = options.top !== undefined ? Number(options.top) : DEFAULT_TOP;
+  if (!Number.isInteger(rawTop) || rawTop < 1 || rawTop > MAX_TOP) {
+    throw new Error(`Invalid --top value (expected integer 1..${MAX_TOP}): ${options.top}`);
+  }
+  const top = rawTop;
+
+  const loadedSlices = loadSlicesInput(options, resolvedRoot);
+  const rainmaker = loadRainmakerConfig(options, resolvedRoot);
+
+  const slices = loadedSlices.slices;
+  const dag = validateDagSlices(slices, { cutline: rainmaker.cutline });
+  const { parallelMap } = buildAncestorsAndParallelMap(slices, dag);
+  const extendedPaths = detectExtendedPathConflicts(slices, dag, parallelMap, resolvedRoot);
+  const cutlineViolations = evaluateCutlineCompliance(slices, rainmaker.cutline, dag.cutlineViolations);
+  const briefs = validateSliceBriefs(slices);
+  const isolationViolations = lintParallelWorktreeIsolation(slices, dag, parallelMap);
+  const coupling = runCouplingChecks(resolvedRoot, loadedSlices, options);
+
+  const atomicPassed =
+    loadedSlices.configured &&
+    !dag.hasCycle &&
+    (dag.duplicateIds ? dag.duplicateIds.length === 0 : true) &&
+    dag.missingDeps.length === 0 &&
+    extendedPaths.fileCollisions.length === 0 &&
+    extendedPaths.scopeOverlaps.length === 0 &&
+    briefs.briefViolations.length === 0;
+
+  const cutlinePassed = cutlineViolations.length === 0;
+  const isolationPassed = isolationViolations.length === 0;
+  const boundedPassed = briefs.boundedViolations.length === 0;
+
+  const passed =
+    loadedSlices.configured &&
+    atomicPassed &&
+    cutlinePassed &&
+    isolationPassed &&
+    boundedPassed;
+
+  const warnings = [...briefs.briefWarnings];
+  for (const sw of coupling.semanticWarnings) {
+    warnings.push({
+      kind: sw.kind,
+      sliceA: sw.sliceA,
+      sliceB: sw.sliceB,
+      from: sw.from,
+      to: sw.to,
+      detail: sw.detail,
+    });
+  }
+  for (const tw of coupling.temporalWarnings) {
+    warnings.push({
+      kind: tw.kind,
+      sliceA: tw.sliceA,
+      sliceB: tw.sliceB,
+      from: tw.from,
+      to: tw.to,
+      jaccard: tw.jaccard,
+      coChanges: tw.coChanges,
+      detail: tw.detail,
+    });
+  }
+
+  let flashmobPlan = null;
+  let flashmobBlockedReason = null;
+  if (options.emitFlashmob === true) {
+    if (passed) {
+      const exported = buildFlashmobPlan(slices, dag, {
+        ...options,
+        rootDir: resolvedRoot,
+      });
+      flashmobPlan = exported.plan;
+      if (exported.truncatedWave) {
+        warnings.push({
+          kind: 'flashmob-wave-cap',
+          detail: `FlashMob wave capped at ${MAX_FLASHMOB_SLICES} of ${exported.totalInputSlices} slices; schedule remaining depth layers in wave 2`,
+        });
+      }
+    } else {
+      flashmobBlockedReason = loadedSlices.configured
+        ? 'Refusing FlashMob plan export until atomic, cutline, isolation, and INV-LLM-07 gates pass'
+        : 'No slices configured for FlashMob plan export';
+    }
+  }
+
+  const summary = {
+    configured: loadedSlices.configured,
+    passed,
+    sliceCount: slices.length,
+    depthLayers: dag.layers.length,
+    dagValid: !dag.hasCycle && (!dag.duplicateIds || dag.duplicateIds.length === 0) && dag.missingDeps.length === 0,
+    fileCollisions: extendedPaths.fileCollisions.length,
+    scopeOverlaps: extendedPaths.scopeOverlaps.length,
+    briefViolations: briefs.briefViolations.length,
+    cutlineViolations: cutlineViolations.length,
+    isolationViolations: isolationViolations.length,
+    boundedViolations: briefs.boundedViolations.length,
+    semanticWarnings: coupling.semanticWarnings.length,
+    temporalWarnings: coupling.temporalWarnings.length,
+    warningCount: warnings.length,
+  };
+
+  const rawReport = {
+    ok: true,
+    schema: SCHEMA_VERSION,
+    enclave: Boolean(options.enclave),
+    slicesSource: loadedSlices.source,
+    rainmaker: {
+      configured: rainmaker.configured,
+      source: rainmaker.source,
+      activeOutcome: rainmaker.activeOutcome,
+      cutline: rainmaker.cutline,
+    },
+    summary,
+    topology: {
+      depths: dag.depths,
+      layers: dag.layers,
+      hasCycle: dag.hasCycle,
+      cycles: dag.cycles,
+      duplicateIds: dag.duplicateIds || [],
+      missingDeps: dag.missingDeps,
+    },
+    gates: {
+      atomic: {
+        passed: atomicPassed,
+        fileCollisions: extendedPaths.fileCollisions,
+        scopeOverlaps: extendedPaths.scopeOverlaps,
+        briefViolations: briefs.briefViolations,
+      },
+      cutline: {
+        passed: cutlinePassed,
+        violations: cutlineViolations,
+      },
+      isolation: {
+        passed: isolationPassed,
+        violations: isolationViolations,
+      },
+      bounded: {
+        passed: boundedPassed,
+        maxMinutes: MAX_SLICE_MINUTES,
+        maxReviewRounds: MAX_REVIEW_ROUNDS,
+        violations: briefs.boundedViolations,
+      },
+      coupling: {
+        sources: coupling.sources,
+        gitCoupling: coupling.gitCoupling,
+        semanticWarnings: coupling.semanticWarnings,
+        temporalWarnings: coupling.temporalWarnings,
+      },
+    },
+    warnings,
+    ...(options.emitFlashmob === true ? { flashmobPlan, flashmobBlockedReason } : {}),
+  };
+
+  let overflowResult = null;
+  if (options.outPath) {
+    overflowResult = writeOverflowArtifact(options.outPath, rawReport, resolvedRoot, {
+      prefix: 'slice-verify',
+    });
+  }
+
+  const compactCandidate = {
+    ok: true,
+    schema: SCHEMA_VERSION,
+    enclave: Boolean(options.enclave),
+    slicesSource: loadedSlices.source,
+    summary,
+    topology: {
+      depths: dag.depths,
+      layers: dag.layers.slice(0, top),
+      hasCycle: dag.hasCycle,
+      cycles: dag.cycles.slice(0, top),
+      duplicateIds: (dag.duplicateIds || []).slice(0, top),
+      missingDeps: dag.missingDeps.slice(0, top),
+    },
+    gates: {
+      atomic: {
+        passed: atomicPassed,
+        fileCollisions: extendedPaths.fileCollisions.slice(0, top),
+        scopeOverlaps: extendedPaths.scopeOverlaps.slice(0, top),
+        briefViolations: briefs.briefViolations.slice(0, top),
+      },
+      cutline: {
+        passed: cutlinePassed,
+        activeOutcome: rainmaker.activeOutcome,
+        cutlineCount: rainmaker.cutline.length,
+        violations: cutlineViolations.slice(0, top),
+      },
+      isolation: {
+        passed: isolationPassed,
+        violations: isolationViolations.slice(0, top),
+      },
+      bounded: {
+        passed: boundedPassed,
+        maxMinutes: MAX_SLICE_MINUTES,
+        maxReviewRounds: MAX_REVIEW_ROUNDS,
+        violations: briefs.boundedViolations.slice(0, top),
+      },
+      coupling: {
+        sources: coupling.sources,
+        gitCoupling: coupling.gitCoupling,
+        semanticWarnings: coupling.semanticWarnings.slice(0, top),
+        temporalWarnings: coupling.temporalWarnings.slice(0, top),
+      },
+    },
+    warnings: warnings.slice(0, top),
+    ...(options.emitFlashmob === true ? { flashmobPlan, flashmobBlockedReason } : {}),
+    ...(overflowResult ? { fullReportPath: overflowResult.relativePath } : {}),
+  };
+
+  const compacted = compactPayload(compactCandidate, {
+    maxBytes: options.maxBytes !== undefined ? options.maxBytes : MAX_OUTPUT_BYTES,
+    rootDir: resolvedRoot,
+    fullReportPath: overflowResult ? overflowResult.relativePath : null,
+    trailingNewline: true,
+  });
+
+  return {
+    rawReport,
+    compact: compacted.data,
+    json: compacted.json,
+    bytes: compacted.bytes,
+    truncated: compacted.truncated,
+    fullReportPath: overflowResult ? overflowResult.relativePath : compacted.fullReportPath,
+  };
+}
+
+function parsePositiveIntFlag(raw, flagName) {
+  if (raw === undefined || raw === null || !/^\d+$/.test(String(raw).trim())) {
+    throw new Error(`Invalid ${flagName} value: ${raw}`);
+  }
+  const n = Number.parseInt(String(raw).trim(), 10);
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`Invalid ${flagName} value: ${raw}`);
+  }
+  return n;
+}
+
+function parseCliArgs(argv = process.argv.slice(2)) {
+  const opts = {
+    rootDir: process.cwd(),
+    slicesPath: null,
+    rainmakerPath: null,
+    graphPath: null,
+    emitFlashmob: false,
+    enclave: false,
+    outPath: null,
+    json: true,
+    gitCoupling: true,
+    window: DEFAULT_GIT_WINDOW,
+    top: DEFAULT_TOP,
+    host: undefined,
+    name: undefined,
+    strict: false,
+    help: false,
+  };
+
+  const takeValue = (args, i, inlineVal, flag) => {
+    if (inlineVal !== null) return { val: inlineVal, nextIndex: i };
+    if (i + 1 >= args.length || String(args[i + 1]).startsWith('--')) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return { val: args[i + 1], nextIndex: i + 1 };
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const raw = String(argv[i]);
+    const eqIdx = raw.indexOf('=');
+    const flag = eqIdx === -1 ? raw : raw.slice(0, eqIdx);
+    const inlineVal = eqIdx === -1 ? null : raw.slice(eqIdx + 1);
+
+    if (flag === '--help' || flag === '-h') {
+      opts.help = true;
+      continue;
+    }
+    if (flag === '--emit-flashmob') {
+      opts.emitFlashmob = true;
+      continue;
+    }
+    if (flag === '--enclave') {
+      opts.enclave = true;
+      continue;
+    }
+    if (flag === '--json') {
+      opts.json = true;
+      continue;
+    }
+    if (flag === '--no-git-coupling') {
+      opts.gitCoupling = false;
+      continue;
+    }
+    if (flag === '--strict') {
+      opts.strict = true;
+      continue;
+    }
+    if (flag === '--root') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.rootDir = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--slices') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.slicesPath = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--rainmaker') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.rainmakerPath = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--graph') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.graphPath = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--out') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.outPath = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--host') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.host = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--name') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      opts.name = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--window') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      const val = parsePositiveIntFlag(res.val, '--window');
+      if (val > MAX_GIT_WINDOW) {
+        throw new Error(`--window exceeds maximum ${MAX_GIT_WINDOW}: ${val}`);
+      }
+      opts.window = val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--top') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      const val = parsePositiveIntFlag(res.val, '--top');
+      if (val > MAX_TOP) {
+        throw new Error(`--top exceeds maximum ${MAX_TOP}: ${val}`);
+      }
+      opts.top = val;
+      i = res.nextIndex;
+      continue;
+    }
+    throw new Error(`Unknown CLI flag: ${raw}`);
+  }
+
+  return opts;
+}
+
+function getHelpPayload() {
+  return {
+    ok: true,
+    schema: SCHEMA_VERSION,
+    usage: 'node engine/slice-verify.js [--root <dir>] [--slices <path>] [--emit-flashmob] [--enclave] [--out <path>] [--json] [--strict]',
+    defaults: {
+      slices: DEFAULT_SLICES_REL,
+      rainmaker: DEFAULT_RAINMAKER_REL,
+      graph: DEFAULT_GRAPH_REL,
+      maxSliceMinutes: MAX_SLICE_MINUTES,
+      maxReviewRounds: MAX_REVIEW_ROUNDS,
+      maxFlashmobSlices: MAX_FLASHMOB_SLICES,
+      maxOutputBytes: MAX_OUTPUT_BYTES,
+    },
+  };
+}
+
+function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr }) {
+  try {
+    const opts = parseCliArgs(argv);
+    if (opts.help) {
+      const help = compactPayload(getHelpPayload(), { trailingNewline: true });
+      io.stdout.write(`${help.json}\n`);
+      return 0;
+    }
+    const result = verifySlices(opts);
+    io.stdout.write(`${result.json}\n`);
+    if (opts.strict && !(result.rawReport && result.rawReport.summary && result.rawReport.summary.passed)) {
+      return 1;
+    }
+    return 0;
+  } catch (err) {
+    const errPayload = compactPayload(
+      {
+        ok: false,
+        schema: SCHEMA_VERSION,
+        error: err && err.message ? err.message : String(err),
+      },
+      { trailingNewline: true }
+    );
+    io.stderr.write(`${errPayload.json}\n`);
+    return 1;
+  }
+}
+
+module.exports = {
+  SCHEMA_VERSION,
+  DEFAULT_SLICES_REL,
+  DEFAULT_RAINMAKER_REL,
+  DEFAULT_GRAPH_REL,
+  MAX_SLICE_MINUTES,
+  MAX_REVIEW_ROUNDS,
+  MAX_FLASHMOB_SLICES,
+  VALID_FLASHMOB_HOSTS,
+  OWNER_TO_FLASHMOB_LANE,
+  VALID_FLASHMOB_LANES,
+  READ_ONLY_FLASHMOB_LANES,
+  ISOLATION_ENV_VARS,
+  loadSlicesInput,
+  loadRainmakerConfig,
+  parseBudgetMinutes,
+  validateSliceBriefs,
+  evaluateCutlineCompliance,
+  classifyIsolationRequirements,
+  lintParallelWorktreeIsolation,
+  buildFlashmobPlan,
+  verifySlices,
+  parseCliArgs,
+  runCli,
+};
+
+if (require.main === module) {
+  process.exitCode = runCli(process.argv.slice(2));
+}
