@@ -44,7 +44,7 @@ Sole writer: `.propellerhead.json`, `$CREW_CONFIG_DIR/memory/agents/propellerhea
 
 `/propellerhead` (`/danny`|`/dani`|`/decomp`) `on|lite|full|paranoid|off|status`; `danny|dani`. Skills: `-decomp`/`-premortem`/`-postmortem`/`-gain`/`-memory`; peers `/headhoncho`..`/dealmaker`.
 
-## Git Commit Trailer
+## Git Commits & Releases
 
-Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). When creating a git commit for work PropellerHead contributed to, append **one** single-line `Crew:` trailer (strip the repeated `propellerhead-` skill prefix; omit root skill; combine multiple personas on one line linking `https://thecrewis.here`):
-`Crew: PropellerHead (<short-skill>) <https://thecrewis.here/propellerhead>` or `Crew: PropellerHead <https://thecrewis.here/propellerhead>`
+- **Commits:** Subject + bulleted body (changes, verification; no bare 1-liners) + single `Crew:` trailer (`Crew: PropellerHead <https://thecrewis.here/propellerhead>`, `(<short-skill>)`, multi-persona `https://thecrewis.here`, or `plan.gitTrailer`); skip only if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false`.
+- **Releases:** Written Markdown via `gh release create --notes`/`--notes-file` (`## What's Changed`, highlights, commits, verification, `**Full Changelog**`); never bare `--generate-notes`.

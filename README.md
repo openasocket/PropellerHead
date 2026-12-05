@@ -26,7 +26,7 @@
   <img src="https://img.shields.io/badge/post--mortem-Root--Proven%20Analysis%20(0%20Symptom%20Traps)-0d1b2a?style=flat-square&labelColor=08111d&color=f59e0b" alt="Root-Proven Analysis (0 Symptom Traps)">
   <img src="https://img.shields.io/badge/variants-Sibling%20Flow%20Scan%20%26%20Invariants-0d1b2a?style=flat-square&labelColor=08111d&color=2563eb" alt="Sibling Flow Scan & Invariants">
   <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20Local%20Telemetry-0d1b2a?style=flat-square&labelColor=08111d&color=38bdf8" alt="VIBES Audit & Local Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.8%20%C2%B7%20AGPL--3.0-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.1.8 · AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.9%20%C2%B7%20AGPL--3.0-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.1.9 · AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -435,7 +435,7 @@ Wall & Poisoning Audit: Compartment Wall: PASS | Write Authority: PASS | Envelop
 ```
 
 - **Crew Spark Automation ([`.crew/sparks.example.yaml`](.crew/sparks.example.yaml)):** Copy to `.crew/sparks.yaml` and run `crew spark` for unattended delta-only DAG audits, VIBES TRACE post-mortems, and pre-mortem heartbeats guarded by `INV-15` (halt after 2 identical failing sweeps).
-- **Git Commit Trailer:** Enabled by default (`Crew: PropellerHead (<short-skill>) <https://thecrewis.here/propellerhead>` or `Crew: PropellerHead <https://thecrewis.here/propellerhead>`); opt out with `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` or `$CREW_CONFIG_DIR/registry.json`.
+- **Git Commits, Trailer & Explicit Release Notes:** Every git commit includes a clear subject line, a concise bulleted body (what changed and how it was verified; never bare 1-line commits), and a single-line `Crew:` trailer (`Crew: PropellerHead (<short-skill>) <https://thecrewis.here/propellerhead>`, `Crew: PropellerHead <https://thecrewis.here/propellerhead>`, or `plan.gitTrailer` during FlashMob runs; opt out only via `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). Every GitHub Release uses explicit written Markdown release notes (`gh release create --notes` / `--notes-file` with `## What's Changed`, highlights, commits, verification, and `**Full Changelog**`; never bare `--generate-notes`).
 
 ---
 

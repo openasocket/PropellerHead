@@ -9,3 +9,8 @@ Skills in `skills/`:
 - `propellerhead-postmortem` — Branch 3 (Post-Mortem Analysis): 5-Whys & Fault-Tree post-mortem analysis that traces $T_0 \rightarrow$ divergence $\rightarrow$ crash, bans downstream symptom traps, finds sibling variants across `architecture.flows`, and locks permanent invariants.
 - `propellerhead-gain` — local telemetry scoreboard for DAG slices shipped, parallel conflict-free slices, symptom traps rejected, sibling variant multiplier, and VIBES TRACE incidents.
 - `propellerhead-memory` — unified `$CREW_CONFIG_DIR` 3-Tier Memory Inspector (`inspect`, `pin`, `unpin`, `edit`, `forget`, `reset`) with Hard Compliance Compartment Wall & Anti-Memory-Poisoning Gate audits.
+
+## Git Commits & Releases
+
+- **Commits:** Every git commit MUST have a clear subject line, a concise bulleted body describing changes and verification (never bare 1-line commits), and a single-line `Crew:` trailer (`Crew: PropellerHead <https://thecrewis.here/propellerhead>`, `(<short-skill>)`, multi-persona `https://thecrewis.here`, or `plan.gitTrailer` during a FlashMob run), skipped ONLY if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`.
+- **Releases:** Every tag / GitHub Release MUST pass explicit written Markdown via `gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."` or `--notes-file` covering `## What's Changed`, highlights, commits included, verification results, and a `**Full Changelog**` compare link — NEVER rely on bare `gh release create --generate-notes`.
