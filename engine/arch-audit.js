@@ -1445,7 +1445,7 @@ function auditArchitecture(options = {}) {
   const mergedEdges = new Map();
   const sourcesUsed = [];
   let communitySummary = { communityCount: 0, averageCohesion: null, lowCohesionCommunities: [] };
-  let cliInfo = { used: [], skipped: [] };
+  let cliInfo = { used: [], skipped: [], fileNodes: new Set(), edgeWeights: new Map() };
 
   let graphLoadedFromRusty = false;
   let rustyCrossFileEdges = 0;
