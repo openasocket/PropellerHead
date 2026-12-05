@@ -19,7 +19,7 @@ PropellerHead/
 ├── README.md                           # 8-section documentation, dual-adaptive hero/badges/seals, gates & FAQ
 ├── SPEC.md                             # This engineering specification
 ├── crew-persona.json                   # §4.5 self-describing drop-in persona descriptor + 9-harness installerTargets
-├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.9", bin: propellerhead-sync)
+├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.10", bin: propellerhead-sync)
 ├── plugin.json                         # Root plugin manifest (Antigravity / Grok; no hooks key)
 ├── gemini-extension.json               # Gemini CLI manifest (contextFileName: "AGENTS.md")
 ├── .claude-plugin/

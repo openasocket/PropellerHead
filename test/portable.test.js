@@ -323,11 +323,12 @@ test('shared description pitch across manifests, README, and zero real local pat
   }
 
   const realLocalPathRe = /\/(?:Users|home)\/[A-Za-z0-9_-]+/;
+  const winLocalPathRe = /[A-Za-z]:\\Users\\[A-Za-z0-9._-]+/;
   for (const rel of tracked) {
     if (!fs.existsSync(p(rel))) continue;
     const text = readText(rel);
     assert.ok(!realLocalPathRe.test(text), `${rel} must not contain a real local user home path`);
-    assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace directory names`);
+    assert.ok(!winLocalPathRe.test(text), `${rel} must not contain a real Windows local user home path`);
   }
   for (const skill of [
     'propellerhead',
@@ -340,4 +341,35 @@ test('shared description pitch across manifests, README, and zero real local pat
     const openaiYaml = readText(`skills/${skill}/agents/openai.yaml`);
     assert.match(openaiYaml, /allow_implicit_invocation:\s*false/, `${skill}/agents/openai.yaml must disable implicit invocation`);
   }
+});
+
+test('version lockstep across all manifests, README badge, SPEC.md, and installer fallback', () => {
+  const pkg = readJson('package.json');
+  const expected = pkg.version;
+  assert.match(expected, /^\d+\.\d+\.\d+$/);
+
+  for (const manifest of [
+    'plugin.json',
+    'crew-persona.json',
+    'gemini-extension.json',
+    '.claude-plugin/plugin.json',
+    '.codex-plugin/plugin.json',
+    '.cursor-plugin/plugin.json',
+    '.github/plugin/plugin.json',
+  ]) {
+    assert.strictEqual(readJson(manifest).version, expected, `${manifest} version must match package.json (${expected})`);
+  }
+
+  const cursorMp = readJson('.cursor-plugin/marketplace.json');
+  assert.strictEqual(cursorMp.metadata && cursorMp.metadata.version, expected, `.cursor-plugin/marketplace.json metadata.version must match ${expected}`);
+
+  const readme = readText('README.md');
+  assert.ok(readme.includes(`version-v${expected}%20`), `README.md badge URL must match v${expected}`);
+  assert.ok(readme.includes(`alt="v${expected} · MIT"`), `README.md badge alt must match v${expected}`);
+
+  const spec = readText('SPEC.md');
+  assert.ok(spec.includes(`"version": "${expected}"`), `SPEC.md package.json tree note must match ${expected}`);
+
+  const installer = readText('scripts/install-all.js');
+  assert.ok(installer.includes(`parsed.version.trim() : '${expected}'`), `scripts/install-all.js fallback version must match ${expected}`);
 });

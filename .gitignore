@@ -2,5 +2,9 @@
 /.sloptimize/
 node_modules/
 .DS_Store
-rustygraphify-out/
 .maestro/
+.ai-audit/
+.crew/flashmob/
+.agents/hooks.json
+.agents/mcp_config.json
+*.vibes-backup.json

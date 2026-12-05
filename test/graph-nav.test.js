@@ -502,14 +502,14 @@ test('(e) zero eager full-guide prompt bloat or hardcoded local user paths in re
   }
 
   const realLocalPathRe = new RegExp('/(?:' + 'Users|home)/' + '[A-Za-z0-9_-]+');
-  const localWorkspaceRe = new RegExp('dev-' + 'shit');
+  const winLocalPathRe = new RegExp('[A-Za-z]:\\\\' + 'Users\\\\[A-Za-z0-9._-]+');
 
   for (const rel of files) {
     const abs = path.join(ROOT, rel);
     if (!fs.existsSync(abs)) continue;
     const text = fs.readFileSync(abs, 'utf8');
     assert.ok(!realLocalPathRe.test(text), `${rel} must not contain a hardcoded local home path`);
-    assert.ok(!localWorkspaceRe.test(text), `${rel} must not contain local workspace directory names`);
+    assert.ok(!winLocalPathRe.test(text), `${rel} must not contain a hardcoded Windows local home path`);
   }
 });
 
