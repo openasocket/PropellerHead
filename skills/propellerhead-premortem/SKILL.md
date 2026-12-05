@@ -22,7 +22,7 @@ Assume the proposed feature or architectural change ships today and triggers a *
    - `retry-storm`: Unbounded retry, missing backoff, non-idempotent mutation amplified under load, or runaway agent review loops without a circuit breaker.
    - `auth-bypass`: Missing object-level authorization or fail-open catch block.
    - `schema-drift`: Upstream producer and downstream consumer disagreeing on fields, enums, or escaping.
-   - `budget-truncation`: Fixed buffer, token, or character limit (`MAP_BUDGET`, `MAX_INPUT`) silently slicing off critical tail fields.
+   - `budget-truncation`: Fixed buffer, token, or character limit (`CONTEXT_BUDGET`, `MAX_INPUT`) silently slicing off critical tail fields.
    - `resource-leak`: Unbounded array/map growth, unclosed file descriptor, zombie child process, or orphaned dev server holding shared ports/temp files.
    - `symptom-mask`: Empty `catch {}` or fallback default hiding a broken invariant until data corruption spreads.
 3. **Audit Worktree Resource Isolation (Ports, Databases & Temp Paths):**

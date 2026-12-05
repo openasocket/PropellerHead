@@ -42,7 +42,7 @@ Sole writer: `.propellerhead.json`, `$CREW_CONFIG_DIR/memory/agents/propellerhea
 
 ## Levels & Personas
 
-`/propellerhead` (`/danny`|`/decomp`) `lite|full|paranoid|off`; `danny|dani`. Skills: `-decomp`/`-premortem`/`-postmortem`/`-gain`/`-memory`; peers `/headhoncho`..`/dealmaker`.
+`/propellerhead` (`/danny`|`/dani`|`/decomp`) `on|lite|full|paranoid|off|status`; `danny|dani`. Skills: `-decomp`/`-premortem`/`-postmortem`/`-gain`/`-memory`; peers `/headhoncho`..`/dealmaker`.
 
 ## Git Commit Trailer
 

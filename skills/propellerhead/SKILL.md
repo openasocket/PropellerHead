@@ -1,7 +1,7 @@
 ---
 name: propellerhead
 description: "Decomp Danny/Dani: slice features into disjoint DAGs, model pre-mortem failures, and trace root-cause post-mortems."
-argument-hint: "[lite|full|paranoid|off|persona danny|dani|slice|invariant|crew|memory]"
+argument-hint: "[on|off|status|lite|full|paranoid|persona danny|dani|slice|invariant|share on|off|crew|gain|memory]"
 disable-model-invocation: true
 ---
 
@@ -49,7 +49,7 @@ Sole writer: `.propellerhead.json`, `$CREW_CONFIG_DIR/memory/agents/propellerhea
 
 ## Levels & Personas
 
-`/propellerhead` (`/danny`|`/decomp`) `lite|full|paranoid|off`; `danny|dani`. Skills: `-decomp`/`-premortem`/`-postmortem`/`-gain`/`-memory`; peers `/headhoncho`..`/dealmaker`.
+`/propellerhead` (`/danny`|`/dani`|`/decomp`) `on|lite|full|paranoid|off|status`; `danny|dani`. Skills: `-decomp`/`-premortem`/`-postmortem`/`-gain`/`-memory`; peers `/headhoncho`..`/dealmaker`.
 
 ## Git Commit Trailer
 
