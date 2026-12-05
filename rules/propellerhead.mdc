@@ -7,7 +7,7 @@ alwaysApply: false
 
 Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.
 
-- **Gates:** Atomic · Root-Proven · Immunized
+- **Gates:** Atomic · Root-Proven · Immunized · Bounded (INV-LLM-07)
 - **Skills:** `/propellerhead`, `/propellerhead-decomp`, `/propellerhead-premortem`, `/propellerhead-postmortem`, `/propellerhead-gain`, `/propellerhead-memory`
 - **Primary Ruleset:** Follow `skills/propellerhead/SKILL.md` and `AGENTS.md` when active.
 - **Single-Owner Store:** `.propellerhead.json` (never directly mutate sibling Crew stores).

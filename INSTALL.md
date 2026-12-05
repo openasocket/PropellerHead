@@ -15,15 +15,17 @@ Run from the repository root:
 node scripts/install-all.js
 ```
 
-Equivalent npm / bin entry points:
+Equivalent npm / bin entry points (`package.json`):
 
 ```bash
 npm run install:all
 # or
 npm run sync
+# or (when linked/installed via npm bin)
+propellerhead-sync
 ```
 
-By default, the installer auto-discovers all installed local harnesses, syncs plugin files cleanly, registers PropellerHead's drop-in descriptor in the Crew registry, and persists standalone tooling integration preferences.
+By default, the installer auto-discovers all installed local harnesses, syncs regular plugin files cleanly, registers PropellerHead's drop-in descriptor in the Crew registry, and persists standalone tooling integration preferences.
 
 ## CLI Options
 
@@ -41,9 +43,10 @@ node scripts/install-all.js --harnesses=pi,opencode
 
 ### Antigravity 1x vs. 4x Delegation Mode
 
-- `--antigravity-mode=<skills|agents>` (or `CREW_ANTIGRAVITY_MODE`)
-- `--antigravity-skills` — **1x skills mode (default)**: disables native custom plugin agents (`agents/` -> `agents.disabled/`) and syncs the managed 1x block into `~/.gemini/GEMINI.md` to avoid the 4x custom-agent quota multiplier.
-- `--antigravity-agents` — **4x custom agents mode**: restores native `agents/` inside the Antigravity plugin directory and cleans the managed 1x block from `~/.gemini/GEMINI.md`.
+- `--antigravity-mode <skills|agents>`, `--antigravity-mode=<skills|agents>`, or `CREW_ANTIGRAVITY_MODE`
+  - Accepted aliases: `skills`, `skill`, `1x`, `off`, `disabled`, `false`, `0` → `skills`; `agents`, `agent`, `custom`, `4x`, `on`, `enabled`, `true`, `1` → `agents`.
+- `--antigravity-skills` — **1x `skills` mode (default)**: moves `agents/` → `agents.disabled/` inside the Antigravity plugin directory, strips `"agents"` from installed `plugin.json` and `.cursor-plugin/plugin.json`, and upserts the managed fenced block (`<!-- crew-antigravity-1x:start -->` ... `<!-- crew-antigravity-1x:end -->`) in `~/.gemini/GEMINI.md` (skipped when the Antigravity plugin directory is absent).
+- `--antigravity-agents` — **4x custom `agents` mode**: restores `agents/` from `agents.disabled/`, restores `"agents": "./agents"` in both installed manifests, and removes the managed 1x block from `~/.gemini/GEMINI.md`.
 
 ### Standalone Skill Mirroring vs. Pruning (`--mirror-skills`)
 
@@ -52,13 +55,20 @@ node scripts/install-all.js --harnesses=pi,opencode
 
 ### Tooling Integration (`st` & RustyGraphify)
 
-- `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token-savings integration (defaults to `CREW_SLOPTIMIZE_MODE` or `auto`).
-- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph-navigation mode (defaults to `CREW_GRAPH_NAVIGATION_MODE` or `auto`).
+- `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token-savings integration.
+- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph-navigation mode.
+- **Resolution precedence (`hooks/tooling.js`):**
+  1. CLI flag (`--sloptimize` / `--no-sloptimize`, `--graph-nav` / `--no-graph-nav`)
+  2. Environment overrides `CREW_SLOPTIMIZE_MODE` / `CREW_GRAPH_NAVIGATION_MODE` (plus `ST_DISABLED=1` forcing `sloptimize=disabled`)
+  3. `$CREW_CONFIG_DIR/registry.json` (`executiveModel.toolingIntegration`)
+  4. `$XDG_CONFIG_HOME/propellerhead/config.json` (`toolingIntegration`)
+  5. `auto`
+- **Prompt path overrides:** `$CREW_SLOPTIMIZE_PROMPT` (`sloptimize.md`) and `$CREW_GRAPH_NAVIGATION_PROMPT` (`graph-navigation.md`), falling back to registry or persisted config paths.
 
 ### Git Pull, Dry-Run & Output Modes
 
-- `--pull` — Opt in to running `git pull --ff-only origin main --tags` on a clean working tree before syncing harnesses (git pull is opt-in via `--pull`).
-- `--no-pull` — Explicitly skip pulling before syncing.
+- `--no-pull` — **(default)** Skip pulling before syncing harnesses.
+- `--pull` — Opt in to running `git pull --ff-only origin main --tags` before syncing; fast-forwards **only** when the repo is on a clean `main` branch with an `origin` remote (skips safely otherwise).
 - `--dry-run` — Preview planned actions and target paths without creating directories or modifying files.
 - `--json` — Emit a machine-readable JSON sync report.
 - `-h`, `--help` — Print CLI usage and options.
@@ -71,14 +81,19 @@ node scripts/install-all.js --dry-run --json
 
 | Target | ID | Destination Paths | Notes |
 | --- | --- | --- | --- |
-| Claude Code | `claude` | `~/.claude/plugins/marketplaces/propellerhead/`, `~/.claude/plugins/cache/propellerhead/propellerhead/<version>/`, `~/.claude/settings.json` | Honors `$CLAUDE_CONFIG_DIR` |
-| OpenAI Codex | `codex` | `~/.codex/plugins/cache/propellerhead/propellerhead/<version>/`, `~/.codex/config.toml` | Honors `$CODEX_HOME`; prunes `~/.codex/skills/propellerhead*` unless `--mirror-skills` |
+| Claude Code | `claude` | `~/.claude/plugins/marketplaces/propellerhead/`, `~/.claude/plugins/cache/propellerhead/propellerhead/<version>/`, `~/.claude/plugins/known_marketplaces.json`, `~/.claude/plugins/installed_plugins.json`, `~/.claude/settings.json` | Honors `$CLAUDE_CONFIG_DIR` |
+| OpenAI Codex | `codex` | `~/.codex/plugins/cache/propellerhead/propellerhead/<version>/`, `~/.codex/config.toml` | Honors `$CODEX_HOME`; migrates legacy `[features].multi_agent` via `scripts/codex-config.js`; prunes `~/.codex/skills/propellerhead*` unless `--mirror-skills` |
 | GitHub Copilot CLI | `copilot` | `~/.copilot/plugins/propellerhead/` | Honors `$COPILOT_HOME` |
 | Grok CLI | `grok` | `~/.grok/installed-plugins/<propellerhead-dir>/`, `~/.grok/installed-plugins/registry.json`, `~/.grok/config.toml` | Prunes `~/.grok/skills/propellerhead*` unless `--mirror-skills` |
 | Antigravity CLI | `antigravity` | `~/.gemini/config/plugins/propellerhead/`, `~/.gemini/GEMINI.md` | Defaults to 1x `skills` mode (`agents.disabled/`) |
 | Gemini CLI | `gemini` | `~/.gemini/extensions/propellerhead/` | Syncs extension manifest & context |
 | Pi / Oh My Pi | `pi` | `~/.pi/agent/extensions/` (via `pi install` / `omp install`) | Uses `./pi-extension/index.js` |
 | OpenCode / Kilo Code | `opencode` | `~/.config/opencode/plugins/propellerhead.mjs` | Single-file ESM plugin entry |
-| Cursor | `cursor` | `~/.cursor/plugins/propellerhead/`, `~/.cursor/skills/`, `~/.cursor/agents/`, `~/.cursor/rules/`, `~/.cursor/hooks.json` | Honors `$CURSOR_CONFIG_DIR`; idempotent hook merge |
-| **Crew Registry** | `crew` | `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`, `$CREW_CONFIG_DIR/registry/presence.jsonl` | Strips `installerTargets` from drop-in JSON; defaults `$CREW_CONFIG_DIR` to `~/.crew` |
+| Cursor | `cursor` | `~/.cursor/plugins/propellerhead/`, `~/.cursor/skills/`, `~/.cursor/agents/`, `~/.cursor/rules/`, `~/.cursor/hooks.json` | Honors `$CURSOR_CONFIG_DIR`; idempotent hook merge via `scripts/cursor-sync.js` |
+| **Crew Registry** | `crew` | `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`, `$CREW_CONFIG_DIR/registry/presence.jsonl` | Strips `installerTargets` from drop-in JSON; defaults `$CREW_CONFIG_DIR` to `~/.config/crew` |
 | **Standalone Config** | `config` | `$XDG_CONFIG_HOME/propellerhead/config.json` | Defaults `$XDG_CONFIG_HOME` to `~/.config` (`~/.config/propellerhead/config.json`) |
+
+## Filesystem & Config Safety (`lib/fs-safe.js`)
+
+- **Regular file copies only:** Creates zero symlinks; refuses any symlinked target, nested symlink in source/destination trees, or symlinked ancestor directory (`lstatSync` + `O_NOFOLLOW`).
+- **Atomic writes & isolation:** Uses exclusive temp writes (`O_CREAT | O_EXCL | O_NOFOLLOW`) + `fsync` + `rename` with temp cleanup on failure, bounded file reads, and per-harness fault isolation so corrupt JSON or TOML in one harness never blocks other harnesses or mutates the corrupt file.

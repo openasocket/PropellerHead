@@ -24,7 +24,7 @@ All cross-session PropellerHead memory lives strictly inside `$CREW_CONFIG_DIR` 
 
 ## 2. Inspector Operations (`node hooks/memory.js`)
 
-Run `node hooks/memory.js <verb> [args]` from the `PropellerHead` plugin root to execute all five transparent human-control verbs scoped strictly to the active compartment/enclave:
+Run `node hooks/memory.js <verb> [args]` from the `PropellerHead` plugin root to execute all six transparent human-control verbs (`inspect`, `pin`, `unpin`, `edit`, `forget`, `reset`) scoped strictly to the active compartment/enclave:
 
 1. **`inspect [bucket]`:** Show active compartment/enclave, bucket counts vs. caps (`preferences <= 24`, `insights <= 40`, `learned-skills <= 20`, `dead-ends <= 32`), pinned records, effective confidence after 30-day anti-rut staleness decay, `INV-15` `dead-ends` counts, Tier-2 `canon-truth.json` / `causal-graph.jsonl`, and Tier-3 `grpo-signals.jsonl` net score (`<= 800`-token digest unless explicit bucket drill-down is requested).
 2. **`pin <bucket> <id>` / `unpin <bucket> <id>`:** Toggle `pinned: true|false` so core decomposition invariants or preferences are shielded from anti-rut decay and prioritized in Deviation-Driven top-K injection (`<= 1,500–2,500` tokens).
