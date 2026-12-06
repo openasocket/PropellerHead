@@ -1,5 +1,6 @@
 /rustygraphify-out/
 /.sloptimize/
+/.local/
 node_modules/
 .DS_Store
 .maestro/

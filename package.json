@@ -15,7 +15,12 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "sync": "node scripts/install-all.js",
-    "install:all": "node scripts/install-all.js"
+    "install:all": "node scripts/install-all.js",
+    "check:tools": "node scripts/install-tools.js --check",
+    "install:tools": "node scripts/install-tools.js",
+    "arch:audit": "node engine/arch-audit.js --git-coupling --json",
+    "slice:verify": "node engine/slice-verify.js --json",
+    "variant:scan": "node engine/variant-scan.js --symptom-traps --json"
   },
   "files": [
     "AGENTS.md",
@@ -39,11 +44,13 @@
     "assets/badge.svg",
     "assets/seal.svg",
     "assets/favicon.ico",
+    "engine/",
     "hooks/",
     "lib/",
     "pi-extension/",
     "rules/",
     "scripts/install-all.js",
+    "scripts/install-tools.js",
     "scripts/antigravity-mode.js",
     "scripts/codex-config.js",
     "scripts/cursor-sync.js",
