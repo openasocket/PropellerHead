@@ -41,3 +41,8 @@ Assume the proposed feature or architectural change ships today and triggers a *
    - Record each hazard (`id: "PRE-<NN>"`, `boundary`, `classification`, `hazard`, `mitigation`) and its guard invariant (`INV-<NN>`) in `.propellerhead.json`.
    - Append any out-of-scope systemic risks discovered during the sweep to `.rainmaker-inbox.jsonl` for Value Val (`RainMaker`) to triage.
    - End with the causal chain / DAG, symptom traps rejected, and invariant required.
+
+## On-Demand CLI Tools
+- Historical outage precedents (enclave-safe): `node engine/postmortem-corpus.js --query "<pattern>" --enclave --json`
+- Temporal coupling & boundary hotspots: `node engine/arch-audit.js --git-coupling --json`
+- Symptom-trap & PRE-03 hazard scan: `node engine/variant-scan.js --symptom-traps --json`

@@ -64,3 +64,8 @@ Causal chain / DAG: <SLICE-1 -> SLICE-2 -> ...>
 Symptom traps rejected: <lazy monolith, ambient context assumption, or shortcut rejected>
 Invariant required: <permanent rule that must hold across all slices>
 ```
+
+## On-Demand CLI Tools
+- Architecture & git-coupling audit: `node engine/arch-audit.js --slices .propellerhead.json --git-coupling --json`
+- Slice disjointness & FlashMob brief verify: `node engine/slice-verify.js --emit-flashmob --json`
+- Mermaid/D2 diagram lint: `node engine/diagram-lint.js <file> --json`

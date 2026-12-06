@@ -28,3 +28,8 @@ Perform a deterministic **Reverse Decomposition (5-Whys + Fault-Tree Post-Mortem
 5. **Lock the Permanent Invariant & Emit Spec for `NeckBeard`:**
    - Record the post-mortem causal chain (`PM-<NN>` or `IR-<NN>`) and permanent invariant (`INV-<NN>`) with its regression `testFile` in `.propellerhead.json`.
    - Emit `[PROPELLERHEAD-SPEC id=<id> mode=postmortem slices=<N> invariant=<INV-id>]` specifying the one root fix and the hostile-input regression test that fails if the invariant is removed.
+
+## On-Demand CLI Tools
+- Repo-wide sibling variant scan: `node engine/variant-scan.js --pattern "<pattern>" --json`
+- Historical outage precedents (enclave-safe): `node engine/postmortem-corpus.js --query "<symptom>" --enclave --json`
+- Read-only telemetry fencing (`INV-16`): `node engine/observability-mcp.js fence --source <sentry|otel|loki> --file <path> --json`
