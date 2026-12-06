@@ -23,6 +23,7 @@ const {
 } = require('../hooks/decomp');
 const {
   MAX_OUTPUT_BYTES,
+  neutralizeControlTags,
   compactPayload,
   writeOverflowArtifact,
 } = require('./compact');
@@ -39,15 +40,14 @@ const MAX_LIMIT = 50;
 const MAX_QUERY_BYTES = 512;
 const MAX_POINTER_BYTES = 256 * 1024;
 const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
+const MAX_MANIFEST_FILES = 64;
+const MAX_DATASET_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_JSON_DEPTH = 16;
 
 const DATASET_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const VERSION_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SHA256_HEX_RE = /^[a-fA-F0-9]{64}$/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-const WIRE_TAG_RE = /\[(CREW|PROPELLERHEAD)-([A-Z0-9_-]+[^\]]*)\]/gi;
-const UNTRUSTED_FENCE_TAG_RE = /<\s*\/?\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>/gi;
 
 const BUILTIN_FAILURE_PATTERNS = Object.freeze(
   [
@@ -421,9 +421,7 @@ function readVerifiedDatasetFile(
 
 function sanitizeFieldText(raw, maxLen = 200) {
   if (raw === null || raw === undefined) return '';
-  let text = stripInvisibleChars(String(raw))
-    .replace(UNTRUSTED_FENCE_TAG_RE, '')
-    .replace(WIRE_TAG_RE, (_m, prefix, rest) => `[${String(prefix).toUpperCase()}:${String(rest)}]`)
+  let text = neutralizeControlTags(stripInvisibleChars(String(raw)))
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -782,13 +780,27 @@ function loadVerifiedDataset(datasetId, options = {}) {
       `${safeId}/current.json must declare at least one SHA-256-verified dataset file`
     );
   }
+  if (declaredEntries.length > MAX_MANIFEST_FILES) {
+    throw makeCorpusError(
+      'DATASET_TOO_LARGE',
+      `${safeId} manifest declares ${declaredEntries.length} files (max ${MAX_MANIFEST_FILES})`
+    );
+  }
 
   const verifiedFiles = [];
   const records = [];
+  const seenTargets = new Set();
   let totalBytes = 0;
 
   for (const entry of declaredEntries) {
     const targetRel = resolveVersionedCandidate(datasetDir, version, entry.relPath, safeId);
+    if (seenTargets.has(targetRel)) {
+      throw makeCorpusError(
+        'DATASET_INVALID_MANIFEST',
+        `${safeId} manifest declares duplicate dataset file: ${targetRel}`
+      );
+    }
+    seenTargets.add(targetRel);
     const verified = readVerifiedDatasetFile(
       datasetDir,
       targetRel,
@@ -797,6 +809,12 @@ function loadVerifiedDataset(datasetId, options = {}) {
       MAX_BUNDLE_BYTES,
       `${safeId}/${targetRel}`
     );
+    if (totalBytes + verified.bytes > MAX_DATASET_TOTAL_BYTES) {
+      throw makeCorpusError(
+        'DATASET_TOO_LARGE',
+        `${safeId} cumulative dataset size exceeds ${MAX_DATASET_TOTAL_BYTES} bytes`
+      );
+    }
     totalBytes += verified.bytes;
     verifiedFiles.push({
       relPath: verified.relPath,
@@ -959,6 +977,17 @@ function queryCorpus(options = {}) {
 
   const env = options.env || process.env;
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  if (options.outPath || options.rootDir !== undefined) {
+    try {
+      assertNoAncestorSymlinks(resolvedRoot, 'root directory');
+      const rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
+      if (!rootStat || !rootStat.isDirectory()) {
+        throw makeCorpusError('DATASET_INVALID_ROOT', `Invalid root directory: ${resolvedRoot}`);
+      }
+    } catch (err) {
+      throw wrapFsSafetyError(err, 'DATASET_SYMLINK_REJECTED');
+    }
+  }
 
   let requestedDataset = null;
   let forceBuiltin = false;
@@ -1063,6 +1092,7 @@ function queryCorpus(options = {}) {
   const totalMatches = ranked.length;
   const topRecords = ranked.slice(0, limit);
   const queryMode = rawQuery && failureClass ? 'hybrid' : (failureClass ? 'class' : 'search');
+  const safeQuery = sanitizeFieldText(rawQuery, MAX_QUERY_BYTES);
 
   const rawReport = {
     ok: true,
@@ -1074,7 +1104,7 @@ function queryCorpus(options = {}) {
     datasetId,
     version,
     sha256,
-    query: rawQuery,
+    query: safeQuery,
     queryMode,
     failureClass,
     limit,
@@ -1094,54 +1124,61 @@ function queryCorpus(options = {}) {
     });
   }
 
-  let candidateRecords = topRecords.map((r) => ({ ...r }));
-  let truncated = totalMatches > candidateRecords.length;
+  const candidateRecords = topRecords.map((r) => ({ ...r }));
   const fullReportPath = overflowResult ? overflowResult.relativePath : null;
-
-  const makeCandidate = (recs, isTruncated) => ({
-    ok: true,
-    schema: SCHEMA_VERSION,
-    toolId: TOOL_ID,
-    enclave,
-    networkUsed: false,
-    source,
-    datasetId,
-    version,
-    sha256,
-    query: rawQuery,
-    queryMode,
-    failureClass,
-    limit,
-    totalMatches,
-    returned: recs.length,
-    truncated: isTruncated,
-    datasetsChecked,
-    ...(fallbackReason ? { fallbackReason } : {}),
-    ...(fullReportPath ? { fullReportPath } : {}),
-    records: recs,
-  });
-
-  while (
-    candidateRecords.length > 0 &&
-    Buffer.byteLength(`${JSON.stringify(makeCandidate(candidateRecords, truncated))}\n`, 'utf8') > maxBytes
-  ) {
-    candidateRecords.pop();
-    truncated = true;
-  }
-
-  const compacted = compactPayload(makeCandidate(candidateRecords, truncated), {
+  const compactOpts = {
     maxBytes,
     rootDir: resolvedRoot,
     fullReportPath,
     trailingNewline: true,
     preserveKeys: new Set(['fullReportPath', 'sha256', 'schema', 'toolId', 'datasetId']),
-  });
+  };
 
-  if (Array.isArray(compacted.data.records)) {
-    compacted.data.returned = compacted.data.records.length;
-    compacted.data.truncated = Boolean(compacted.data.truncated || totalMatches > compacted.data.records.length);
+  const makeCandidate = (recs) => {
+    const omittedCount = Math.max(0, totalMatches - recs.length);
+    const isTruncated = omittedCount > 0;
+    return {
+      ok: true,
+      schema: SCHEMA_VERSION,
+      toolId: TOOL_ID,
+      enclave,
+      networkUsed: false,
+      source,
+      datasetId,
+      version,
+      sha256,
+      query: safeQuery,
+      queryMode,
+      failureClass,
+      limit,
+      totalMatches,
+      returned: recs.length,
+      truncated: isTruncated,
+      ...(isTruncated ? { omitted: omittedCount } : {}),
+      datasetsChecked,
+      ...(fallbackReason ? { fallbackReason } : {}),
+      ...(fullReportPath ? { fullReportPath } : {}),
+      records: recs,
+    };
+  };
+
+  while (
+    candidateRecords.length > 0 &&
+    Buffer.byteLength(`${JSON.stringify(makeCandidate(candidateRecords))}\n`, 'utf8') > maxBytes
+  ) {
+    candidateRecords.pop();
   }
-  const finalJson = JSON.stringify(compacted.data);
+
+  let compacted = compactPayload(makeCandidate(candidateRecords), compactOpts);
+  if (Array.isArray(compacted.data.records) && compacted.data.records.length < candidateRecords.length) {
+    candidateRecords.length = compacted.data.records.length;
+    compacted = compactPayload(makeCandidate(candidateRecords), compactOpts);
+  }
+
+  const finalJson = compacted.json;
+  const reportedOmitted = typeof compacted.data.omitted === 'number'
+    ? compacted.data.omitted
+    : Math.max(0, totalMatches - candidateRecords.length);
 
   return {
     rawReport,
@@ -1149,7 +1186,7 @@ function queryCorpus(options = {}) {
     json: finalJson,
     bytes: Buffer.byteLength(`${finalJson}\n`, 'utf8'),
     truncated: Boolean(compacted.data.truncated),
-    omitted: compacted.omitted,
+    omitted: compacted.data.truncated ? reportedOmitted : 0,
     fullReportPath: compacted.fullReportPath,
   };
 }
@@ -1181,6 +1218,17 @@ function parseCliArgs(argv = process.argv.slice(2)) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const raw = String(argv[i]);
+    if (raw === '--') {
+      const rest = argv.slice(i + 1).map(String);
+      if (rest.length > 0) {
+        if (queryExplicit || positionalSeen || rest.length > 1) {
+          throw makeCorpusError('DATASET_INVALID_CLI', `Unexpected positional argument: ${rest[0]}`);
+        }
+        opts.query = rest[0];
+        positionalSeen = true;
+      }
+      break;
+    }
     if (!raw.startsWith('-')) {
       if (queryExplicit || positionalSeen) {
         throw makeCorpusError('DATASET_INVALID_CLI', `Unexpected positional argument: ${raw}`);
@@ -1195,18 +1243,22 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     const inlineVal = eqIdx === -1 ? null : raw.slice(eqIdx + 1);
 
     if (flag === '-h' || flag === '--help') {
+      if (inlineVal !== null) throw makeCorpusError('DATASET_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.help = true;
       continue;
     }
     if (flag === '--enclave') {
+      if (inlineVal !== null) throw makeCorpusError('DATASET_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.enclave = true;
       continue;
     }
     if (flag === '--json') {
+      if (inlineVal !== null) throw makeCorpusError('DATASET_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.json = true;
       continue;
     }
     if (flag === '--no-fallback') {
+      if (inlineVal !== null) throw makeCorpusError('DATASET_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.noFallback = true;
       continue;
     }

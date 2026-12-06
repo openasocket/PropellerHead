@@ -7,12 +7,14 @@
 const path = require('path');
 
 const {
+  assertNoAncestorSymlinks,
   assertNotSymlinkIfExists,
   readRegularFileBounded,
 } = require('../lib/fs-safe');
 const {
   MAX_OUTPUT_BYTES,
   DEFAULT_MAX_READ_BYTES,
+  neutralizeControlTags,
   writeOverflowArtifact,
   compactPayload,
   runSafeCli,
@@ -86,9 +88,17 @@ const UNSAFE_HTML_RULES = Object.freeze([
   { pattern: /<link\b/i, label: '<link>' },
   { pattern: /<meta\b/i, label: '<meta>' },
   { pattern: /<form\b/i, label: '<form>' },
-  { pattern: /\bon[a-z]{2,20}\s*=/i, label: 'inline event handler (on*=)' },
-  { pattern: /\bjavascript\s*:/i, label: 'javascript: URI' },
+  { pattern: /<svg\b/i, label: '<svg>' },
+  { pattern: /<foreignobject\b/i, label: '<foreignObject>' },
+  { pattern: /<math\b/i, label: '<math>' },
+  { pattern: /<base\b/i, label: '<base>' },
+  { pattern: /<[a-z][^>\r\n]*\bon[a-z]{2,40}\s*=/i, label: 'inline event handler (on*=)' },
+  { pattern: /\bjava[\s\x00-\x20]*script\s*:/i, label: 'javascript: URI' },
+  { pattern: /\bvbscript\s*:/i, label: 'vbscript: URI' },
+  { pattern: /\bdata\s*:\s*text\/html\b/i, label: 'data:text/html URI' },
 ]);
+
+const MERMAID_UNSAFE_SECURITY_LEVEL_RE = /securityLevel["']?\s*[:=]\s*["']?(?:loose|antiscript)\b/i;
 
 const VALID_D2_OPERATORS = new Set(['->', '<-', '<->', '--']);
 const MAX_CLI_TIMEOUT_MS = 10000;
@@ -129,7 +139,7 @@ function makeIssue(severity, code, message, line, extra = {}) {
   return {
     severity,
     code,
-    message,
+    message: neutralizeControlTags(message),
     line: Number.isInteger(line) && line > 0 ? line : 1,
     ...extra,
   };
@@ -265,13 +275,36 @@ function findClosingFrontmatterLine(lines, startIdx) {
   return -1;
 }
 
-function checkUnsafeHtml(line, lineNo, errors) {
+function decodeBasicHtmlEntities(text) {
+  const cleaned = String(text ?? '').replace(
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
+    ''
+  );
+  return cleaned
+    .replace(/&#(\d+);?/g, (_m, dec) => {
+      const cp = Number(dec);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+function checkUnsafeHtml(line, lineNo, errors, code = 'MERMAID_UNSAFE_HTML') {
+  const raw = String(line ?? '');
+  const decoded = decodeBasicHtmlEntities(raw);
   for (const rule of UNSAFE_HTML_RULES) {
-    if (rule.pattern.test(line)) {
+    if (rule.pattern.test(raw) || rule.pattern.test(decoded)) {
       errors.push(
         makeIssue(
           'error',
-          'MERMAID_UNSAFE_HTML',
+          code,
           `Unsafe raw HTML rejected (${rule.label}) at line ${lineNo}`,
           lineNo
         )
@@ -333,9 +366,33 @@ function maskErCardinalityBraces(line) {
   return line.replace(/[|}o][|o](?:--|\.\.)[|o][|{o]/g, (m) => ' '.repeat(m.length));
 }
 
+function stripSequencePayloadAfterColon(line) {
+  let inQuote = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\' && inQuote && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (!inQuote && ch === ':') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 function checkMermaidLineBrackets(line, lineNo, headerKind, multiLineBraceStack, errors) {
   const isFlow = headerKind === 'flowchart' || headerKind === 'graph';
-  const scanLine = headerKind === 'erDiagram' ? maskErCardinalityBraces(line) : line;
+  const scanLine =
+    headerKind === 'erDiagram'
+      ? maskErCardinalityBraces(line)
+      : headerKind === 'sequenceDiagram'
+        ? stripSequencePayloadAfterColon(line)
+        : line;
   const isMultiBraceKind =
     headerKind === 'stateDiagram' ||
     headerKind === 'stateDiagram-v2' ||
@@ -500,12 +557,6 @@ function findMatchingShapeClose(line, contentStart, shape) {
       i += open.length - 1;
       continue;
     }
-
-    // Also avoid matching premature single closeFirst when shape is multi-char like '])'
-    if (open.length === 1 && ch === closeFirst && close.length === 1) {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
   }
   return -1;
 }
@@ -554,6 +605,30 @@ function checkMermaidFlowchartNodeLabels(line, lineNo, errors) {
       continue;
     }
 
+    // Skip flowchart edge labels `|...|` so expressions inside edge text are not parsed as node shapes
+    if (ch === '|') {
+      let edgeEnd = i + 1;
+      let edgeQuote = false;
+      while (edgeEnd < line.length) {
+        const ec = line[edgeEnd];
+        if (ec === '\\' && edgeQuote && edgeEnd + 1 < line.length) {
+          edgeEnd += 2;
+          continue;
+        }
+        if (ec === '"') {
+          edgeQuote = !edgeQuote;
+          edgeEnd += 1;
+          continue;
+        }
+        if (!edgeQuote && ec === '|') break;
+        edgeEnd += 1;
+      }
+      if (edgeEnd < line.length && line[edgeEnd] === '|') {
+        i = edgeEnd + 1;
+        continue;
+      }
+    }
+
     // Look for a node ID start boundary
     if (/[A-Za-z0-9_]/.test(ch)) {
       const prev = i > 0 ? line[i - 1] : '';
@@ -585,25 +660,27 @@ function checkMermaidFlowchartNodeLabels(line, lineNo, errors) {
       }
 
       let matchedShape = null;
+      let closeIdx = -1;
       for (const shape of MERMAID_NODE_SHAPES) {
-        if (line.startsWith(shape.open, shapeStart)) {
+        if (!line.startsWith(shape.open, shapeStart)) continue;
+        const candidateClose = findMatchingShapeClose(
+          line,
+          shapeStart + shape.open.length,
+          shape
+        );
+        if (candidateClose !== -1) {
           matchedShape = shape;
+          closeIdx = candidateClose;
           break;
         }
       }
 
-      if (!matchedShape) {
+      if (!matchedShape || closeIdx === -1) {
         i = idEnd;
         continue;
       }
 
       const contentStart = shapeStart + matchedShape.open.length;
-      const closeIdx = findMatchingShapeClose(line, contentStart, matchedShape);
-      if (closeIdx === -1) {
-        i = contentStart;
-        continue;
-      }
-
       const innerLabel = line.slice(contentStart, closeIdx);
       if (innerLabel.trim() !== '' && !isWrappedInDoubleQuotes(innerLabel)) {
         const offending = containsUnquotedBracketsOrParens(innerLabel);
@@ -636,6 +713,10 @@ function validateMermaid(source, options = {}) {
   const errors = [];
   const warnings = [];
 
+  for (let i = 0; i < lines.length; i += 1) {
+    checkUnsafeHtml(lines[i], i + 1 + lineOffset, errors, 'MERMAID_UNSAFE_HTML');
+  }
+
   let startIdx = 0;
   while (startIdx < lines.length && lines[startIdx].trim() === '') {
     startIdx += 1;
@@ -657,7 +738,6 @@ function validateMermaid(source, options = {}) {
     const trimmedBody = rawBodyLine.trim();
     if (!trimmedBody) return;
 
-    checkUnsafeHtml(rawBodyLine, absLineNo, errors);
     findOutsideQuotesDoubleQuoteError(rawBodyLine, absLineNo, errors);
     checkMermaidLineBrackets(rawBodyLine, absLineNo, headerKind, multiLineBraceStack, errors);
 
@@ -717,6 +797,16 @@ function validateMermaid(source, options = {}) {
     const trimmed = rawLine.trim();
 
     if (inDirective) {
+      if (MERMAID_UNSAFE_SECURITY_LEVEL_RE.test(rawLine)) {
+        errors.push(
+          makeIssue(
+            'error',
+            'MERMAID_UNSAFE_HTML',
+            `Unsafe Mermaid directive securityLevel rejected at line ${absLineNo}`,
+            absLineNo
+          )
+        );
+      }
       if (trimmed.includes('}%%')) {
         inDirective = false;
       }
@@ -726,6 +816,16 @@ function validateMermaid(source, options = {}) {
     if (!trimmed) continue;
 
     if (trimmed.startsWith('%%{')) {
+      if (MERMAID_UNSAFE_SECURITY_LEVEL_RE.test(rawLine)) {
+        errors.push(
+          makeIssue(
+            'error',
+            'MERMAID_UNSAFE_HTML',
+            `Unsafe Mermaid directive securityLevel rejected at line ${absLineNo}`,
+            absLineNo
+          )
+        );
+      }
       if (!trimmed.includes('}%%')) {
         inDirective = true;
       }
@@ -878,7 +978,7 @@ function findUnquotedColonOutsideBrackets(segment) {
 
   for (let i = 0; i < segment.length; i += 1) {
     const ch = segment[i];
-    if (ch === '\\' && quoteChar && i + 1 < segment.length) {
+    if (ch === '\\' && quoteChar === '"' && i + 1 < segment.length) {
       i += 1;
       continue;
     }
@@ -925,7 +1025,7 @@ function inspectD2Connections(preColonText, lineNo, errors) {
 
   while (i < preColonText.length) {
     const ch = preColonText[i];
-    if (ch === '\\' && quoteChar && i + 1 < preColonText.length) {
+    if (ch === '\\' && quoteChar === '"' && i + 1 < preColonText.length) {
       i += 2;
       continue;
     }
@@ -1076,6 +1176,7 @@ function validateD2(source, options = {}) {
   const warnings = [];
 
   const braceStack = [];
+  const bracketStack = [];
   let blockString = null; // { pipeCount, startLine, hasContent }
   let sawCode = false;
 
@@ -1083,8 +1184,9 @@ function validateD2(source, options = {}) {
     const absLineNo = i + 1 + lineOffset;
     const line = lines[i];
 
+    checkUnsafeHtml(line, absLineNo, errors, 'D2_UNSAFE_HTML');
+
     let quoteChar = null;
-    const lineBracketStack = [];
     let segStart = 0;
     let j = 0;
 
@@ -1122,7 +1224,7 @@ function validateD2(source, options = {}) {
 
       const ch = line[j];
 
-      if (ch === '\\' && quoteChar && j + 1 < line.length) {
+      if (ch === '\\' && quoteChar === '"' && j + 1 < line.length) {
         j += 2;
         continue;
       }
@@ -1155,6 +1257,9 @@ function validateD2(source, options = {}) {
 
       // Check block string opening `|...` (commonly after ':')
       if (ch === '|') {
+        if (segStart < j) {
+          validateD2Segment(line.slice(segStart, j), absLineNo, true, errors);
+        }
         let pipeEnd = j;
         while (pipeEnd < line.length && line[pipeEnd] === '|') pipeEnd += 1;
         const pipeCount = pipeEnd - j;
@@ -1180,14 +1285,14 @@ function validateD2(source, options = {}) {
       }
 
       if (ch === '[' || ch === '(') {
-        lineBracketStack.push(ch);
+        bracketStack.push({ ch, line: absLineNo });
         j += 1;
         continue;
       }
 
       if (ch === ']' || ch === ')') {
         const expected = ch === ']' ? '[' : '(';
-        if (lineBracketStack.length === 0 || lineBracketStack[lineBracketStack.length - 1] !== expected) {
+        if (bracketStack.length === 0 || bracketStack[bracketStack.length - 1].ch !== expected) {
           errors.push(
             makeIssue(
               'error',
@@ -1198,7 +1303,7 @@ function validateD2(source, options = {}) {
           );
           break;
         }
-        lineBracketStack.pop();
+        bracketStack.pop();
         j += 1;
         continue;
       }
@@ -1254,21 +1359,22 @@ function validateD2(source, options = {}) {
       );
     }
 
-    if (lineBracketStack.length > 0) {
-      errors.push(
-        makeIssue(
-          'error',
-          'D2_UNBALANCED_BRACKET',
-          `Unclosed '${lineBracketStack[lineBracketStack.length - 1]}' at line ${absLineNo}`,
-          absLineNo
-        )
-      );
-    }
-
     if (!blockString && segStart < j) {
       const tailSeg = line.slice(segStart, j);
       validateD2Segment(tailSeg, absLineNo, false, errors);
     }
+  }
+
+  while (bracketStack.length > 0) {
+    const unclosed = bracketStack.pop();
+    errors.push(
+      makeIssue(
+        'error',
+        'D2_UNBALANCED_BRACKET',
+        `Unclosed '${unclosed.ch}' at line ${unclosed.line}`,
+        unclosed.line
+      )
+    );
   }
 
   if (blockString) {
@@ -1311,6 +1417,7 @@ function validateD2(source, options = {}) {
       input: rawSource,
       timeoutMs: MAX_CLI_TIMEOUT_MS,
       enclave: options.enclave === true,
+      networkTool: false,
       env: options.env,
     });
     if (cliRes.notFound) {
@@ -1348,6 +1455,7 @@ function validateD2(source, options = {}) {
 
 function lintDiagramFile(targetPath, options = {}) {
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  assertNoAncestorSymlinks(resolvedRoot, 'root directory');
   const rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
   if (!rootStat || !rootStat.isDirectory()) {
     throw new Error(`Invalid root directory: ${resolvedRoot}`);
@@ -1472,6 +1580,7 @@ function lintDiagrams(options = {}) {
   }
 
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  assertNoAncestorSymlinks(resolvedRoot, 'root directory');
   const rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
   if (!rootStat || !rootStat.isDirectory()) {
     throw new Error(`Invalid root directory: ${resolvedRoot}`);
@@ -1596,18 +1705,22 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     const inlineVal = eqIdx === -1 ? null : raw.slice(eqIdx + 1);
 
     if (flag === '--help' || flag === '-h') {
+      if (inlineVal !== null) throw new Error(`Boolean flag ${flag} does not accept a value`);
       opts.help = true;
       continue;
     }
     if (flag === '--no-cli') {
+      if (inlineVal !== null) throw new Error(`Boolean flag ${flag} does not accept a value`);
       opts.noCli = true;
       continue;
     }
     if (flag === '--enclave') {
+      if (inlineVal !== null) throw new Error(`Boolean flag ${flag} does not accept a value`);
       opts.enclave = true;
       continue;
     }
     if (flag === '--json') {
+      if (inlineVal !== null) throw new Error(`Boolean flag ${flag} does not accept a value`);
       opts.json = true;
       continue;
     }

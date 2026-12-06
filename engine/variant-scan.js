@@ -15,6 +15,7 @@ const {
 const {
   MAX_OUTPUT_BYTES,
   DEFAULT_MAX_READ_BYTES,
+  neutralizeControlTags,
   readJsonSafe,
   writeOverflowArtifact,
   compactPayload,
@@ -88,6 +89,45 @@ const CODE_EXTENSIONS = new Set([
 ]);
 
 const HASH_COMMENT_EXTENSIONS = new Set(['.py', '.sh', '.bash', '.zsh', '.rb']);
+const JS_LIKE_EXTENSIONS = new Set(['.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'yield',
+  'await',
+  'else',
+  'do',
+]);
+const REGEX_PREFIX_PUNCT = new Set([
+  '(',
+  '[',
+  '{',
+  ',',
+  ';',
+  ':',
+  '?',
+  '=',
+  '!',
+  '&',
+  '|',
+  '^',
+  '~',
+  '+',
+  '-',
+  '*',
+  '%',
+  '<',
+  '>',
+]);
+const LANG_RE = /^[A-Za-z0-9_][A-Za-z0-9_+#.-]{0,31}$/;
+const MAX_AST_WILDCARDS = 6;
 
 const SYMPTOM_TRAP_RULES = Object.freeze([
   Object.freeze({
@@ -132,6 +172,8 @@ const HARDCODED_PORT_COLON_RE = /:(1420|3000|5173)\b/g;
 const HARDCODED_PORT_ASSIGN_RE = /\b(?:port|PORT|listen)\s*(?:=|:|\()\s*['"]?(1420|3000|5173)\b['"]?/g;
 const SHARED_TMP_PATH_RE = /(['"`])\/tmp\/[^'"`\r\n]*\1/g;
 const SHARED_TMP_PATH_JOIN_RE = /\bpath\.(?:join|resolve)\s*\(\s*(['"`])\/tmp\1/g;
+const SHARED_TMP_URI_RE = /(['"`])(?:sqlite:\/\/|file:)\/tmp\/[^'"`\r\n]*\1/gi;
+const SHARED_OS_TMP_JOIN_RE = /\bos\.path\.join\s*\(\s*(['"`])\/tmp\1/g;
 const TEMP_CONTEXT_RE = /\b(?:tmp|temp|file|path|dir|sqlite|db|lock|cache|artifact|write|open|mkdtemp|unlink)\b/i;
 
 function makeVariantError(code, message) {
@@ -206,13 +248,13 @@ function normalizeRepoRelPath(rawPath, rootDir) {
 }
 
 function sanitizeExcerpt(rawLine, maxLen = 160) {
-  let cleaned = stripInvisibleChars(String(rawLine || ''))
+  let cleaned = neutralizeControlTags(stripInvisibleChars(String(rawLine || '')))
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
   if (!cleaned) return '';
   if (findSensitiveMatch(cleaned)) {
-    cleaned = sanitizeText(cleaned, Math.max(cleaned.length, maxLen));
+    cleaned = neutralizeControlTags(sanitizeText(cleaned, Math.max(cleaned.length, maxLen)));
   }
   if (cleaned.length > maxLen) {
     return `${cleaned.slice(0, Math.max(1, maxLen - 3)).trimEnd()}...`;
@@ -260,10 +302,15 @@ function hasWindowMatch(lines, lineNo, radius, pattern) {
 function maskSourceForScan(source, ext = '.js', options = {}) {
   const src = String(source ?? '');
   const maskStrings = options.maskStrings === true;
-  const isHashLang = HASH_COMMENT_EXTENSIONS.has(String(ext || '').toLowerCase());
+  const extLower = String(ext || '').toLowerCase();
+  const isHashLang = HASH_COMMENT_EXTENSIONS.has(extLower);
+  const isJsLike = JS_LIKE_EXTENSIONS.has(extLower);
+  const isPy = extLower === '.py';
   const chars = new Array(src.length);
 
-  let state = 'code'; // 'code' | 'sq' | 'dq' | 'bt' | 'line' | 'block'
+  let state = 'code'; // 'code' | 'sq' | 'dq' | 'tsq' | 'tdq' | 'bt' | 'line' | 'block' | 'regex' | 'regex_class'
+  let lastSigToken = 'expr_start'; // 'expr_start' | 'value'
+  const templateStack = [];
   let i = 0;
 
   while (i < src.length) {
@@ -271,6 +318,11 @@ function maskSourceForScan(source, ext = '.js', options = {}) {
     const next = i + 1 < src.length ? src[i + 1] : '';
 
     if (state === 'code') {
+      if (/\s/.test(ch)) {
+        chars[i] = ch;
+        i += 1;
+        continue;
+      }
       if (isHashLang && ch === '#') {
         state = 'line';
         chars[i] = ' ';
@@ -291,12 +343,94 @@ function maskSourceForScan(source, ext = '.js', options = {}) {
         i += 2;
         continue;
       }
+      if (isJsLike && ch === '/' && next !== '/' && next !== '*' && lastSigToken === 'expr_start') {
+        state = 'regex';
+        chars[i] = '/';
+        i += 1;
+        continue;
+      }
+      if (isPy && src.startsWith("'''", i)) {
+        state = 'tsq';
+        chars[i] = "'";
+        chars[i + 1] = "'";
+        chars[i + 2] = "'";
+        i += 3;
+        continue;
+      }
+      if (isPy && src.startsWith('"""', i)) {
+        state = 'tdq';
+        chars[i] = '"';
+        chars[i + 1] = '"';
+        chars[i + 2] = '"';
+        i += 3;
+        continue;
+      }
       if (ch === "'") {
         state = 'sq';
-      } else if (ch === '"') {
+        chars[i] = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
         state = 'dq';
-      } else if (ch === '`' && !isHashLang) {
+        chars[i] = ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '`' && !isHashLang) {
         state = 'bt';
+        chars[i] = ch;
+        i += 1;
+        continue;
+      }
+
+      if (isJsLike && templateStack.length > 0) {
+        if (ch === '{') {
+          templateStack[templateStack.length - 1].braceDepth += 1;
+        } else if (ch === '}') {
+          const top = templateStack[templateStack.length - 1];
+          top.braceDepth -= 1;
+          if (top.braceDepth < 0) {
+            templateStack.pop();
+            state = 'bt';
+            chars[i] = ch;
+            i += 1;
+            continue;
+          }
+        }
+      }
+
+      if (/[A-Za-z_$]/.test(ch)) {
+        let end = i + 1;
+        while (end < src.length && /[A-Za-z0-9_$]/.test(src[end])) {
+          end += 1;
+        }
+        for (let k = i; k < end; k += 1) {
+          chars[k] = src[k];
+        }
+        const ident = src.slice(i, end);
+        lastSigToken = REGEX_PREFIX_KEYWORDS.has(ident) ? 'expr_start' : 'value';
+        i = end;
+        continue;
+      }
+
+      if (/[0-9]/.test(ch)) {
+        let end = i + 1;
+        while (end < src.length && /[0-9A-Za-z_]/.test(src[end])) {
+          end += 1;
+        }
+        for (let k = i; k < end; k += 1) {
+          chars[k] = src[k];
+        }
+        lastSigToken = 'value';
+        i = end;
+        continue;
+      }
+
+      if (REGEX_PREFIX_PUNCT.has(ch) || ch === '}') {
+        lastSigToken = 'expr_start';
+      } else if (ch === ')' || ch === ']') {
+        lastSigToken = 'value';
       }
       chars[i] = ch;
       i += 1;
@@ -327,7 +461,83 @@ function maskSourceForScan(source, ext = '.js', options = {}) {
       continue;
     }
 
-    // Inside string/template literal
+    if (state === 'regex' || state === 'regex_class') {
+      if (ch === '\\' && i + 1 < src.length) {
+        if (src[i + 1] === '\n' || src[i + 1] === '\r') {
+          state = 'code';
+          lastSigToken = 'expr_start';
+          chars[i] = ' ';
+          chars[i + 1] = src[i + 1];
+        } else if (maskStrings) {
+          chars[i] = ' ';
+          chars[i + 1] = ' ';
+        } else {
+          chars[i] = ch;
+          chars[i + 1] = next;
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') {
+        state = 'code';
+        lastSigToken = 'expr_start';
+        chars[i] = ch;
+        i += 1;
+        continue;
+      }
+      if (state === 'regex') {
+        if (ch === '[') {
+          state = 'regex_class';
+          chars[i] = maskStrings ? ' ' : ch;
+          i += 1;
+          continue;
+        }
+        if (ch === '/') {
+          state = 'code';
+          lastSigToken = 'value';
+          chars[i] = '/';
+          i += 1;
+          continue;
+        }
+      } else if (ch === ']') {
+        state = 'regex';
+        chars[i] = maskStrings ? ' ' : ch;
+        i += 1;
+        continue;
+      }
+      chars[i] = maskStrings ? ' ' : ch;
+      i += 1;
+      continue;
+    }
+
+    if (state === 'tsq' || state === 'tdq') {
+      const delim = state === 'tsq' ? "'''" : '"""';
+      if (src.startsWith(delim, i)) {
+        state = 'code';
+        lastSigToken = 'value';
+        chars[i] = delim[0];
+        chars[i + 1] = delim[1];
+        chars[i + 2] = delim[2];
+        i += 3;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < src.length) {
+        if (maskStrings) {
+          chars[i] = ' ';
+          chars[i + 1] = src[i + 1] === '\n' || src[i + 1] === '\r' ? src[i + 1] : ' ';
+        } else {
+          chars[i] = ch;
+          chars[i + 1] = next;
+        }
+        i += 2;
+        continue;
+      }
+      chars[i] = maskStrings ? (ch === '\n' || ch === '\r' ? ch : ' ') : ch;
+      i += 1;
+      continue;
+    }
+
+    // Inside single-line string ('sq', 'dq') or template literal ('bt')
     if (ch === '\\' && i + 1 < src.length) {
       if (maskStrings) {
         chars[i] = ' ';
@@ -340,8 +550,27 @@ function maskSourceForScan(source, ext = '.js', options = {}) {
       continue;
     }
 
+    if ((state === 'sq' || state === 'dq') && (ch === '\n' || ch === '\r')) {
+      state = 'code';
+      lastSigToken = 'expr_start';
+      chars[i] = ch;
+      i += 1;
+      continue;
+    }
+
+    if (state === 'bt' && isJsLike && ch === '$' && next === '{') {
+      chars[i] = '$';
+      chars[i + 1] = '{';
+      templateStack.push({ braceDepth: 0 });
+      state = 'code';
+      lastSigToken = 'expr_start';
+      i += 2;
+      continue;
+    }
+
     if ((state === 'sq' && ch === "'") || (state === 'dq' && ch === '"') || (state === 'bt' && ch === '`')) {
       state = 'code';
+      lastSigToken = 'value';
       chars[i] = ch;
       i += 1;
       continue;
@@ -358,6 +587,32 @@ function maskSourceForScan(source, ext = '.js', options = {}) {
   return chars.join('');
 }
 
+function readQuantifierAt(expr, idx) {
+  if (idx >= expr.length) return null;
+  const ch = expr[idx];
+  if (ch === '+' || ch === '*') {
+    return { repeating: true, unbounded: true, nextIndex: idx + 1 };
+  }
+  if (ch === '?') {
+    return { repeating: false, unbounded: false, nextIndex: idx + 1 };
+  }
+  if (ch === '{') {
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(expr.slice(idx));
+    if (m) {
+      const min = Number(m[1]);
+      const maxStr = m[2];
+      const unbounded = maxStr === '';
+      const max = maxStr === undefined ? min : (unbounded ? Infinity : Number(maxStr));
+      return {
+        repeating: max > 1,
+        unbounded: unbounded || max >= 20,
+        nextIndex: idx + m[0].length,
+      };
+    }
+  }
+  return null;
+}
+
 function assertSafeRegexPattern(rawExpr, flags = '') {
   if (typeof rawExpr !== 'string' || !rawExpr.trim()) {
     throw makeVariantError('VARIANT_INVALID_PATTERN', 'Search pattern/regex must be a non-empty string');
@@ -371,10 +626,89 @@ function assertSafeRegexPattern(rawExpr, flags = '') {
       `Regex pattern exceeds maximum length (${MAX_PATTERN_CHARS} chars)`
     );
   }
-  // Reject nested-quantifier ReDoS motifs such as (.+)+, (\w*)*, ([a-z]+){2,}
-  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\s*\d)/.test(rawExpr)) {
-    throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing potentially catastrophic nested-quantifier regex');
+  if (/\\[1-9]/.test(rawExpr) || /\(\?[=!<]/.test(rawExpr)) {
+    throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing backreference or lookaround in regex pattern');
   }
+
+  const parenStack = [];
+  let inCharClass = false;
+  let wildcardQuantifiers = 0;
+
+  for (let i = 0; i < rawExpr.length; i += 1) {
+    const ch = rawExpr[i];
+    if (ch === '\\') {
+      const esc = i + 1 < rawExpr.length ? rawExpr[i + 1] : '';
+      i += 1;
+      if (!inCharClass && /[sSwWdD]/.test(esc)) {
+        const q = readQuantifierAt(rawExpr, i + 1);
+        if (q && q.unbounded) {
+          wildcardQuantifiers += 1;
+        }
+      }
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') {
+        inCharClass = false;
+        const q = readQuantifierAt(rawExpr, i + 1);
+        if (q && q.unbounded) {
+          wildcardQuantifiers += 1;
+        }
+      }
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      parenStack.push({ hasQuantifier: false, hasAlt: false });
+      continue;
+    }
+    if (ch === '|' && parenStack.length > 0) {
+      parenStack[parenStack.length - 1].hasAlt = true;
+      continue;
+    }
+    if (ch === ')' && parenStack.length > 0) {
+      const frame = parenStack.pop();
+      const q = readQuantifierAt(rawExpr, i + 1);
+      if (q) {
+        if (q.repeating && (frame.hasQuantifier || frame.hasAlt)) {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing potentially catastrophic nested/alternating quantifier regex');
+        }
+        if (frame.hasQuantifier || q.repeating) {
+          for (const parent of parenStack) {
+            parent.hasQuantifier = true;
+          }
+        }
+      } else if (frame.hasQuantifier) {
+        for (const parent of parenStack) {
+          parent.hasQuantifier = true;
+        }
+      }
+      continue;
+    }
+    if (ch === '.') {
+      const q = readQuantifierAt(rawExpr, i + 1);
+      if (q && q.unbounded) {
+        wildcardQuantifiers += 1;
+      }
+      continue;
+    }
+    if ((ch === '+' || ch === '*' || ch === '{') && parenStack.length > 0) {
+      const q = readQuantifierAt(rawExpr, i);
+      if (q && q.repeating) {
+        for (const frame of parenStack) {
+          frame.hasQuantifier = true;
+        }
+      }
+    }
+  }
+
+  if (wildcardQuantifiers > 3) {
+    throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing excessive unbounded wildcard quantifiers in regex');
+  }
+
   try {
     return new RegExp(rawExpr, flags);
   } catch (err) {
@@ -400,15 +734,7 @@ function compileAstPatternToRegex(pattern, options = {}) {
   const parts = [];
   let i = 0;
   let lastTokenKind = 'none'; // 'none' | 'word' | 'punct' | 'wildcard'
-
-  const pushSpace = () => {
-    if (parts.length === 0) return;
-    if (lastTokenKind === 'word') {
-      parts.push('\\s+');
-    } else {
-      parts.push('\\s*');
-    }
-  };
+  let wildcardCount = 0;
 
   while (i < pattern.length) {
     const ch = pattern[i];
@@ -429,6 +755,13 @@ function compileAstPatternToRegex(pattern, options = {}) {
 
     if (ch === '$') {
       if (pattern.startsWith('$$$', i)) {
+        if (lastTokenKind === 'wildcard') {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing adjacent AST metavariables without a literal separator');
+        }
+        wildcardCount += 1;
+        if (wildcardCount > MAX_AST_WILDCARDS) {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', `AST pattern exceeds maximum ${MAX_AST_WILDCARDS} metavariables`);
+        }
         let end = i + 3;
         while (end < pattern.length && /[A-Za-z0-9_]/.test(pattern[end])) end += 1;
         parts.push('[\\s\\S]{0,240}?');
@@ -437,6 +770,13 @@ function compileAstPatternToRegex(pattern, options = {}) {
         continue;
       }
       if (pattern.startsWith('$$', i)) {
+        if (lastTokenKind === 'wildcard') {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing adjacent AST metavariables without a literal separator');
+        }
+        wildcardCount += 1;
+        if (wildcardCount > MAX_AST_WILDCARDS) {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', `AST pattern exceeds maximum ${MAX_AST_WILDCARDS} metavariables`);
+        }
         let end = i + 2;
         while (end < pattern.length && /[A-Za-z0-9_]/.test(pattern[end])) end += 1;
         parts.push('[^;\\r\\n]{1,160}?');
@@ -445,6 +785,13 @@ function compileAstPatternToRegex(pattern, options = {}) {
         continue;
       }
       if (i + 1 < pattern.length && /[A-Za-z_]/.test(pattern[i + 1])) {
+        if (lastTokenKind === 'wildcard') {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing adjacent AST metavariables without a literal separator');
+        }
+        wildcardCount += 1;
+        if (wildcardCount > MAX_AST_WILDCARDS) {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', `AST pattern exceeds maximum ${MAX_AST_WILDCARDS} metavariables`);
+        }
         let end = i + 2;
         while (end < pattern.length && /[A-Za-z0-9_]/.test(pattern[end])) end += 1;
         parts.push('[^,;)\\r\\n]{1,120}?');
@@ -459,6 +806,9 @@ function compileAstPatternToRegex(pattern, options = {}) {
       if (parts.length > 0 && parts[parts.length - 1] === '\\s+') {
         parts[parts.length - 1] = '\\s*';
       }
+      if (ch === '}' && parts.length > 0 && parts[parts.length - 1] === '\\{') {
+        parts.push('\\s*');
+      }
       parts.push(escapeRegExpLiteral(ch));
       lastTokenKind = 'punct';
       i += 1;
@@ -469,7 +819,7 @@ function compileAstPatternToRegex(pattern, options = {}) {
       let end = i + 1;
       while (end < pattern.length && /[A-Za-z0-9_]/.test(pattern[end])) end += 1;
       const ident = pattern.slice(i, end);
-      const prefix = lastTokenKind === 'none' ? '\\b' : '';
+      const prefix = lastTokenKind === 'none' || lastTokenKind === 'wildcard' ? '\\b' : '';
       const suffix = end === pattern.length || !/[A-Za-z0-9_]/.test(pattern[end]) ? '\\b' : '';
       parts.push(`${prefix}${escapeRegExpLiteral(ident)}${suffix}`);
       lastTokenKind = 'word';
@@ -491,7 +841,6 @@ function compileAstPatternToRegex(pattern, options = {}) {
   if (collapsed.length === 0) {
     throw makeVariantError('VARIANT_INVALID_PATTERN', 'AST pattern produced empty matcher');
   }
-  void pushSpace;
   const flags = options.ignoreCase === true ? 'gi' : 'g';
   return new RegExp(collapsed.join(''), flags);
 }
@@ -546,7 +895,7 @@ function loadNeckbeardFlows(rootDir, target = '') {
     }
   }
 
-  const blast = computeBlastRadius(rootDir, target || '');
+  const blast = computeBlastRadius(rootDir, target || '', nb);
   return {
     present: true,
     flows,
@@ -635,7 +984,7 @@ function collectScopedFiles(rootDir, options = {}) {
         }
         if (!st.isFile()) continue;
         const ext = path.extname(entry.name).toLowerCase();
-        if (!CODE_EXTENSIONS.has(ext) && explicitPaths.length === 0) continue;
+        if (!CODE_EXTENSIONS.has(ext)) continue;
         pushFile(childAbs);
         if (files.length >= maxFiles) break;
       }
@@ -708,9 +1057,20 @@ function runAstGrepCli(pattern, files, options = {}) {
   }
 
   const env = options.env || process.env;
-  const binPath = findExecutableOnPath('sg', env) || findExecutableOnPath('ast-grep', env);
-  if (!binPath) {
+  const candidateBins = [
+    findExecutableOnPath('ast-grep', env),
+    findExecutableOnPath('sg', env),
+  ].filter((bin, idx, arr) => Boolean(bin) && arr.indexOf(bin) === idx);
+  if (candidateBins.length === 0) {
     return { used: false, status: 'not-installed', bin: null, matches: [] };
+  }
+
+  let langOpt = '';
+  if (options.lang !== undefined && options.lang !== null && String(options.lang).trim() !== '') {
+    langOpt = String(options.lang).trim();
+    if (!LANG_RE.test(langOpt)) {
+      throw makeVariantError('VARIANT_INVALID_CLI', `Invalid --lang value: ${langOpt}`);
+    }
   }
 
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
@@ -720,87 +1080,100 @@ function runAstGrepCli(pattern, files, options = {}) {
   }
 
   if (files.length === 0) {
-    return { used: true, status: 'ok', bin: path.basename(binPath), matches: [] };
+    return { used: true, status: 'ok', bin: path.basename(candidateBins[0]), matches: [] };
   }
 
-  const collected = [];
-  for (let offset = 0; offset < files.length; offset += CLI_BATCH_SIZE) {
-    const batch = files.slice(offset, offset + CLI_BATCH_SIZE);
-    const args = ['--pattern', pattern, '--json'];
-    if (options.lang) {
-      args.push('--lang', String(options.lang));
-    }
-    args.push('--', ...batch.map((f) => f.rel));
+  let lastFailure = null;
+  for (const binPath of candidateBins) {
+    const collected = [];
+    let binFailed = false;
 
-    const res = runSafeCli(binPath, args, {
-      cwd: resolvedRoot,
-      env,
-      enclave: options.enclave === true,
-      networkTool: false,
-      timeoutMs: options.timeoutMs || CLI_TIMEOUT_MS,
-      resolvePath: false,
-    });
+    for (let offset = 0; offset < files.length; offset += CLI_BATCH_SIZE) {
+      const batch = files.slice(offset, offset + CLI_BATCH_SIZE);
+      const args = [`--pattern=${pattern}`, '--json'];
+      if (langOpt) {
+        args.push(`--lang=${langOpt}`);
+      }
+      args.push('--', ...batch.map((f) => f.rel));
 
-    if (!res.ok) {
-      return {
-        used: false,
-        status: 'fallback',
-        bin: path.basename(binPath),
-        cliError: sanitizeExcerpt(res.error || res.stderr || `exit ${res.status}`, 120),
-        matches: [],
-      };
-    }
-
-    let items;
-    try {
-      items = parseAstGrepJsonOutput(res.stdout);
-    } catch (err) {
-      return {
-        used: false,
-        status: 'fallback',
-        bin: path.basename(binPath),
-        cliError: sanitizeExcerpt(err.message, 120),
-        matches: [],
-      };
-    }
-
-    for (const item of items) {
-      if (!item || typeof item !== 'object') continue;
-      const rawFile = item.file || item.path || '';
-      const rel = normalizeRepoRelPath(String(rawFile), resolvedRoot);
-      if (!rel || !allowedByRel.has(rel)) continue;
-      const zeroLine =
-        item.range &&
-        item.range.start &&
-        Number.isInteger(item.range.start.line) &&
-        item.range.start.line >= 0
-          ? item.range.start.line + 1
-          : null;
-      const lineNo =
-        zeroLine !== null
-          ? zeroLine
-          : Number.isInteger(item.line) && item.line > 0
-            ? item.line
-            : 1;
-      const rawText = item.lines || item.text || item.excerpt || '';
-      const firstLine = String(rawText).split(/\r?\n/)[0] || '';
-      collected.push({
-        file: rel,
-        line: lineNo,
-        excerpt: sanitizeExcerpt(firstLine),
-        ruleId: 'AST_PATTERN_MATCH',
-        engine: 'ast-grep',
-        score: 100,
+      const res = runSafeCli(binPath, args, {
+        cwd: resolvedRoot,
+        env,
+        enclave: options.enclave === true,
+        networkTool: false,
+        timeoutMs: options.timeoutMs || CLI_TIMEOUT_MS,
+        resolvePath: false,
       });
+
+      if (!res.ok) {
+        lastFailure = {
+          used: false,
+          status: 'fallback',
+          bin: path.basename(binPath),
+          cliError: sanitizeExcerpt(res.error || res.stderr || `exit ${res.status}`, 120),
+          matches: [],
+        };
+        binFailed = true;
+        break;
+      }
+
+      let items;
+      try {
+        items = parseAstGrepJsonOutput(res.stdout);
+      } catch (err) {
+        lastFailure = {
+          used: false,
+          status: 'fallback',
+          bin: path.basename(binPath),
+          cliError: sanitizeExcerpt(err.message, 120),
+          matches: [],
+        };
+        binFailed = true;
+        break;
+      }
+
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const rawFile = item.file || item.path || '';
+        const rel = normalizeRepoRelPath(String(rawFile), resolvedRoot);
+        if (!rel || !allowedByRel.has(rel)) continue;
+        const zeroLine =
+          item.range &&
+          item.range.start &&
+          Number.isInteger(item.range.start.line) &&
+          item.range.start.line >= 0
+            ? item.range.start.line + 1
+            : null;
+        const lineNo =
+          zeroLine !== null
+            ? zeroLine
+            : Number.isInteger(item.line) && item.line > 0
+              ? item.line
+              : 1;
+        const rawText = item.lines || item.text || item.excerpt || '';
+        const firstLine = String(rawText).split(/\r?\n/)[0] || '';
+        collected.push({
+          file: rel,
+          line: lineNo,
+          excerpt: sanitizeExcerpt(firstLine),
+          ruleId: 'AST_PATTERN_MATCH',
+          engine: 'ast-grep',
+          score: 100,
+        });
+      }
+    }
+
+    if (!binFailed) {
+      return {
+        used: true,
+        status: 'ok',
+        bin: path.basename(binPath),
+        matches: collected,
+      };
     }
   }
 
-  return {
-    used: true,
-    status: 'ok',
-    bin: path.basename(binPath),
-    matches: collected,
-  };
+  return lastFailure || { used: false, status: 'fallback', bin: null, matches: [] };
 }
 
 function scanFilePatternOrRegex(fileEntry, sourceText, matcher, options = {}) {
@@ -925,6 +1298,8 @@ function scanFileSymptomTraps(fileEntry, sourceText) {
   };
   collectRegexLineMatches(commentMasked, rawLines, lineStarts, SHARED_TMP_PATH_RE, recordTmpMatch);
   collectRegexLineMatches(commentMasked, rawLines, lineStarts, SHARED_TMP_PATH_JOIN_RE, recordTmpMatch);
+  collectRegexLineMatches(commentMasked, rawLines, lineStarts, SHARED_TMP_URI_RE, recordTmpMatch);
+  collectRegexLineMatches(commentMasked, rawLines, lineStarts, SHARED_OS_TMP_JOIN_RE, recordTmpMatch);
 
   // Rule 4: Non-cryptographic Math random calls (elevated when near temp/file/DB context)
   const mathRandMeta = SYMPTOM_TRAP_RULES[3];
@@ -1002,6 +1377,17 @@ function deriveCausalChainVariants(findings) {
 
 function scanVariants(options = {}) {
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  let rootStat;
+  try {
+    assertNoAncestorSymlinks(resolvedRoot, 'root directory');
+    rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
+  } catch (err) {
+    throw wrapFsError(err, 'VARIANT_SYMLINK_REJECTED');
+  }
+  if (!rootStat || !rootStat.isDirectory()) {
+    throw makeVariantError('VARIANT_INVALID_ROOT', `Invalid root directory: ${resolvedRoot}`);
+  }
+
   const enclave = options.enclave === true;
   const noCli = options.noCli === true;
   const flowsOnly = options.flows === true;
@@ -1043,19 +1429,26 @@ function scanVariants(options = {}) {
     compiledAstFallback = compileAstPatternToRegex(pattern, { ignoreCase: options.ignoreCase === true });
   }
 
+  if (options.lang !== undefined && options.lang !== null && String(options.lang).trim() !== '') {
+    const trimmedLang = String(options.lang).trim();
+    if (!LANG_RE.test(trimmedLang)) {
+      throw makeVariantError('VARIANT_INVALID_CLI', `Invalid --lang value: ${trimmedLang}`);
+    }
+  }
+
   const flowInfo = loadNeckbeardFlows(resolvedRoot, target);
   let activeFlowModules = null;
   let flowsScoped = false;
   if (flowsOnly || target) {
     const scopeSet = new Set();
-    if (target && flowInfo.blast) {
+    if (flowsOnly) {
+      for (const m of flowInfo.flowModules) scopeSet.add(m);
+    } else if (target && flowInfo.blast) {
       if (flowInfo.blast.targetModule && flowInfo.blast.targetModule !== '(all)') {
         scopeSet.add(flowInfo.blast.targetModule);
       }
       for (const m of flowInfo.blast.upstreamModules || []) scopeSet.add(m);
       for (const m of flowInfo.blast.downstreamBlastRadius || []) scopeSet.add(m);
-    } else if (flowsOnly) {
-      for (const m of flowInfo.flowModules) scopeSet.add(m);
     }
     if (scopeSet.size > 0) {
       activeFlowModules = scopeSet;
@@ -1098,6 +1491,7 @@ function scanVariants(options = {}) {
 
   const needFileReads = symptomTraps || Boolean(regexExpr) || (Boolean(pattern) && !astGrepMeta.used);
   let filesRead = 0;
+  let filesSkippedOversized = 0;
 
   if (needFileReads) {
     for (const fileEntry of files) {
@@ -1105,7 +1499,12 @@ function scanVariants(options = {}) {
       try {
         sourceText = readRegularFileBounded(fileEntry.abs, maxFileBytes, 'source file', resolvedRoot);
       } catch (err) {
-        throw wrapFsError(err, 'VARIANT_READ_ERROR');
+        const wrapped = wrapFsError(err, 'VARIANT_READ_ERROR');
+        if (wrapped.code === 'VARIANT_FILE_TOO_LARGE') {
+          filesSkippedOversized += 1;
+          continue;
+        }
+        throw wrapped;
       }
       filesRead += 1;
 
@@ -1144,6 +1543,7 @@ function scanVariants(options = {}) {
     engine,
     filesScanned: files.length,
     filesRead,
+    ...(filesSkippedOversized > 0 ? { filesSkippedOversized } : {}),
     symlinksSkipped,
     flowsScoped,
     totalMatches,
@@ -1194,56 +1594,65 @@ function scanVariants(options = {}) {
   }
 
   const fullReportPath = overflowResult ? overflowResult.relativePath : null;
-  let candidateVariants = topFindings.map((item) => ({ ...item }));
-  let candidateCausal = deriveCausalChainVariants(candidateVariants);
-  let truncated = totalMatches > candidateVariants.length;
-
-  const makeCandidate = (variants, causalVariants, isTruncated) => ({
-    ok: true,
-    schema: SCHEMA_VERSION,
-    toolId: TOOL_ID,
-    enclave,
-    networkUsed: false,
-    mode,
-    engine,
-    ...(pattern ? { pattern } : {}),
-    ...(regexExpr ? { regex: regexExpr } : {}),
-    summary: {
-      ...summary,
-      returned: variants.length,
-    },
-    causalChainVariants: causalVariants,
-    variantsFound: variants,
-    ...(isTruncated ? { truncated: true, omitted: totalMatches - variants.length } : {}),
-    ...(fullReportPath ? { fullReportPath } : {}),
-  });
-
-  while (
-    candidateVariants.length > 0 &&
-    Buffer.byteLength(`${JSON.stringify(makeCandidate(candidateVariants, candidateCausal, truncated))}\n`, 'utf8') >
-      maxBytes
-  ) {
-    candidateVariants.pop();
-    candidateCausal = deriveCausalChainVariants(candidateVariants);
-    truncated = true;
-  }
-
-  const compacted = compactPayload(makeCandidate(candidateVariants, candidateCausal, truncated), {
+  const candidateVariants = topFindings.map((item) => ({ ...item }));
+  const compactOpts = {
     maxBytes,
     rootDir: resolvedRoot,
     fullReportPath,
     trailingNewline: true,
     preserveKeys: new Set(['fullReportPath', 'schema', 'toolId', 'mode', 'engine']),
-  });
+  };
+
+  const makeCandidate = (variants) => {
+    const causalVariants = deriveCausalChainVariants(variants);
+    const omittedCount = Math.max(0, totalMatches - variants.length);
+    const isTruncated = omittedCount > 0;
+    return {
+      ok: true,
+      schema: SCHEMA_VERSION,
+      toolId: TOOL_ID,
+      enclave,
+      networkUsed: false,
+      mode,
+      engine,
+      ...(pattern ? { pattern } : {}),
+      ...(regexExpr ? { regex: regexExpr } : {}),
+      summary: {
+        ...summary,
+        returned: variants.length,
+      },
+      causalChainVariants: causalVariants,
+      variantsFound: variants,
+      ...(isTruncated ? { truncated: true, omitted: omittedCount } : {}),
+      ...(fullReportPath ? { fullReportPath } : {}),
+    };
+  };
+
+  while (
+    candidateVariants.length > 0 &&
+    Buffer.byteLength(`${JSON.stringify(makeCandidate(candidateVariants))}\n`, 'utf8') > maxBytes
+  ) {
+    candidateVariants.pop();
+  }
+
+  let compacted = compactPayload(makeCandidate(candidateVariants), compactOpts);
+  if (Array.isArray(compacted.data.variantsFound) && compacted.data.variantsFound.length < candidateVariants.length) {
+    candidateVariants.length = compacted.data.variantsFound.length;
+    compacted = compactPayload(makeCandidate(candidateVariants), compactOpts);
+  }
 
   const finalJson = compacted.json;
+  const reportedOmitted = typeof compacted.data.omitted === 'number'
+    ? compacted.data.omitted
+    : Math.max(0, totalMatches - candidateVariants.length);
+
   return {
     rawReport,
     compact: compacted.data,
     json: finalJson,
     bytes: Buffer.byteLength(`${finalJson}\n`, 'utf8'),
-    truncated: Boolean(compacted.data.truncated || truncated),
-    omitted: compacted.omitted,
+    truncated: Boolean(compacted.data.truncated),
+    omitted: compacted.data.truncated ? reportedOmitted : 0,
     fullReportPath: compacted.fullReportPath,
   };
 }
@@ -1295,34 +1704,42 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     const inlineVal = eqIdx === -1 ? null : raw.slice(eqIdx + 1);
 
     if (flag === '-h' || flag === '--help') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.help = true;
       continue;
     }
     if (flag === '--symptom-traps') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.symptomTraps = true;
       continue;
     }
     if (flag === '--flows') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.flows = true;
       continue;
     }
     if (flag === '--ignore-case' || flag === '-i') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.ignoreCase = true;
       continue;
     }
     if (flag === '--no-cli') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.noCli = true;
       continue;
     }
     if (flag === '--enclave') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.enclave = true;
       continue;
     }
     if (flag === '--fail-on-findings') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.failOnFindings = true;
       continue;
     }
     if (flag === '--json') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
       opts.json = true;
       continue;
     }

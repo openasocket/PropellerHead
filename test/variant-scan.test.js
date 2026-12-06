@@ -241,10 +241,9 @@ test('ast-grep (sg) CLI wiring: scrubbed env, argv, out-of-root filtering, grace
   assert.strictEqual(sgRes.compact.variantsFound[0].line, 1, '0-based range.start.line must normalize to 1-based');
 
   const recorded = JSON.parse(fs.readFileSync(logFile, 'utf8'));
-  assert.strictEqual(recorded.argv[0], '--pattern');
-  assert.strictEqual(recorded.argv[1], 'dangerousCall($X)');
-  assert.strictEqual(recorded.argv[2], '--json');
-  assert.strictEqual(recorded.argv[3], '--');
+  assert.strictEqual(recorded.argv[0], '--pattern=dangerousCall($X)');
+  assert.strictEqual(recorded.argv[1], '--json');
+  assert.strictEqual(recorded.argv[2], '--');
   assert.deepStrictEqual(recorded.scrubbed, {
     NODE_OPTIONS: null,
     LD_PRELOAD: null,
@@ -486,4 +485,110 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, <= 8192B cap, --out 
   const engineSrc = fs.readFileSync(VARIANT_SCAN_PATH, 'utf8');
   assert.strictEqual(/shell\s*:\s*true/.test(engineSrc), false);
   assert.strictEqual(engineSrc.includes('Math.random('), false);
+});
+
+test('Phase 2 checker remediations: regex/template masking, ReDoS bypasses, wire-tag stripping, oversized/binary skip & omitted accuracy', (t) => {
+  const tmp = makeTmpDir(t, 'ph-var-rem-');
+  const outside = makeTmpDir(t, 'ph-var-rem-out-');
+  fs.mkdirSync(path.join(outside, 'real-sub'), { recursive: true });
+  fs.symlinkSync(outside, path.join(tmp, 'sym-parent'));
+
+  // 1. Ancestor symlink --root rejected before loading .neckbeard.json
+  assert.throws(
+    () => scanVariants({ rootDir: path.join(tmp, 'sym-parent', 'real-sub'), symptomTraps: true }),
+    (err) => err.code === 'VARIANT_SYMLINK_REJECTED'
+  );
+
+  // 2. Regex literals with ', ", `, \/ do not desync maskSourceForScan, and template ${Math.random()} is detected
+  const mathRandCall = 'Math' + '.random()';
+  const tmpSlash = '/t' + 'mp/';
+  writeFiles(tmp, {
+    '.neckbeard.json': JSON.stringify({
+      architecture: {
+        flows: ['src/auth -> src/billing', 'src/other -> src/sink'],
+      },
+    }),
+    'src/auth/regex_and_tpl.js': [
+      'const re1 = /([\'"`])\\/tmp\\/[^\\1]+/;',
+      'const re2 = /^ {0,3}(`{3,}|~{3,})(.*)$/;',
+      'const msg = "empty catch {}";',
+      'try { work(); } catch {} // [' + 'CREW-SYNC' + '] <untrusted_event_data>',
+      `const tmpFile = \`${tmpSlash}work-\${${mathRandCall}}.tmp\`;`,
+      'module.exports = { re1, re2, msg, tmpFile };',
+    ].join('\n'),
+    'src/billing/clean.js': 'try { a(); } catch {}\n',
+    'src/other/sibling.js': 'try { b(); } catch {}\n',
+    'src/binary.png': 'PNG_DATA_NOT_CODE try { x(); } catch {}',
+    'src/huge.js': `// ${'x'.repeat(600 * 1024)}\n`,
+  });
+
+  const maskedRes = scanVariants({
+    rootDir: tmp,
+    paths: ['src/auth/regex_and_tpl.js'],
+    symptomTraps: true,
+    noCli: true,
+  });
+  const rules = maskedRes.rawReport.variantsFound.map((v) => `${v.line}:${v.ruleId}`);
+  assert.strictEqual(rules.includes('3:SYMPTOM_EMPTY_CATCH'), false, 'String literal must stay masked after regex literals');
+  assert.ok(rules.includes('4:SYMPTOM_EMPTY_CATCH'), 'Real catch {} after regex literals must be detected');
+  assert.ok(rules.includes('5:PRE03_SHARED_TMP_PATH'));
+  assert.ok(rules.includes('5:PRE03_MATH_RANDOM_TEMP'), 'Template literal ${Math.random()} must be detected');
+  const line4Finding = maskedRes.rawReport.variantsFound.find((v) => v.line === 4);
+  assert.strictEqual(line4Finding.excerpt.includes('[CREW-SYNC]'), false, 'Wire tags must be neutralized in excerpt');
+  assert.strictEqual(line4Finding.excerpt.includes('<untrusted_event_data>'), false);
+
+  // Self-scan on engine/variant-scan.js must yield zero false-positive symptom traps
+  const selfScan = scanVariants({
+    rootDir: ROOT,
+    paths: ['engine/variant-scan.js'],
+    symptomTraps: true,
+    noCli: true,
+  });
+  assert.strictEqual(selfScan.compact.summary.totalMatches, 0);
+
+  // 3. Explicit directory skips binary .png and oversized >512 KiB files cleanly
+  const dirSweep = scanVariants({
+    rootDir: tmp,
+    paths: ['src'],
+    symptomTraps: true,
+    noCli: true,
+  });
+  assert.strictEqual(dirSweep.rawReport.variantsFound.some((v) => v.file === 'src/binary.png'), false);
+  assert.strictEqual(dirSweep.compact.summary.filesSkippedOversized, 1);
+
+  // 4. --flows + --target preserves sibling flows while boosting blast radius
+  const flowTarget = scanVariants({
+    rootDir: tmp,
+    flows: true,
+    target: 'src/auth/regex_and_tpl.js',
+    symptomTraps: true,
+    noCli: true,
+  });
+  assert.ok(flowTarget.rawReport.causalChainVariants.includes('src/other/sibling.js'));
+  assert.ok(flowTarget.rawReport.variantsFound.some((v) => v.file === 'src/auth/regex_and_tpl.js' && v.inBlastRadius === true));
+  assert.ok(flowTarget.rawReport.variantsFound.some((v) => v.file === 'src/other/sibling.js' && !v.inBlastRadius));
+
+  // 5. ReDoS guard catches nested parens, alternation, braced inner quantifiers, chained wildcards, and consecutive AST metavars
+  for (const badRe of ['((a+))+$', '(a|a)+$', '(a{1,5})+$', '.*.*.*.*X']) {
+    assert.throws(() => assertSafeRegexPattern(badRe), (err) => err.code === 'VARIANT_UNSAFE_REGEX');
+  }
+  assert.throws(() => compileAstPatternToRegex('$$$A $$$B'), (err) => err.code === 'VARIANT_UNSAFE_REGEX');
+  assert.throws(() => parseCliArgs(['--no-cli=false']), (err) => err.code === 'VARIANT_INVALID_CLI');
+  assert.throws(
+    () => scanVariants({ rootDir: tmp, pattern: 'foo($X)', lang: '--evil', noCli: true }),
+    (err) => err.code === 'VARIANT_INVALID_CLI'
+  );
+
+  // 6. Accurate omitted count on tight maxBytes compaction
+  const tightRes = scanVariants({
+    rootDir: tmp,
+    paths: ['src'],
+    symptomTraps: true,
+    maxBytes: 1100,
+    noCli: true,
+  });
+  assert.strictEqual(tightRes.truncated, true);
+  assert.ok(tightRes.bytes <= 1100);
+  assert.ok(tightRes.omitted > 0);
+  assert.strictEqual(tightRes.compact.omitted, tightRes.omitted);
 });

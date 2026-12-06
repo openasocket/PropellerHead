@@ -69,6 +69,14 @@ const CHROME_BINARY_NAMES = new Set([
 
 const DEFAULT_PRESERVE_KEYS = new Set(['fullReportPath']);
 const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const WIRE_TAG_RE = /\[(CREW|PROPELLERHEAD|NECKBEARD|EDGELORD|RAINMAKER|HEADHONCHO|HYPEBEAST|GATEKEEPER|DEALMAKER|BEANCOUNTER|TINFOILHAT|GASLIGHTER|NITPICKER|SHIPWRECKER)-([A-Z0-9_-]+[^\]]*)\]/gi;
+const UNTRUSTED_FENCE_TAG_RE = /<\s*\/?\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>/gi;
+const ENCLAVE_EXTRA_STRIP_ENV_KEYS = Object.freeze([
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'DYLD_FRAMEWORK_PATH',
+]);
 const CHROME_BASENAME_RE =
   /^(?:google[- ]chrome|chromium|chrome|headless[-_]shell|chrome[-_]headless[-_]shell|chromium[-_]headless[-_]shell|msedge|microsoft[- ]edge|brave|brave[- ]browser)(?:[-_](?:stable|beta|dev|canary|nightly|unstable|browser))?$/;
 const META_KEYS = new Set([
@@ -95,12 +103,24 @@ function isPlainObject(val) {
   return proto === Object.prototype || proto === null;
 }
 
+function neutralizeControlTags(text) {
+  let out = String(text ?? '');
+  for (let pass = 0; pass < 6; pass += 1) {
+    const next = out
+      .replace(UNTRUSTED_FENCE_TAG_RE, '')
+      .replace(WIRE_TAG_RE, (_m, prefix, rest) => `[${String(prefix).toUpperCase()}:${String(rest)}]`);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
 function censorSensitiveText(text, options = {}) {
   const raw = String(text ?? '');
   if (findSensitiveMatch(raw)) {
-    return sanitizeText(raw, Math.max(raw.length, options.maxLen || 4096));
+    return neutralizeControlTags(sanitizeText(raw, Math.max(raw.length, options.maxLen || 4096)));
   }
-  return stripInvisibleChars(raw);
+  return neutralizeControlTags(stripInvisibleChars(raw));
 }
 
 function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
@@ -210,6 +230,7 @@ function formatUtcStamp(date = new Date()) {
 
 function writeOverflowArtifact(outPath, rawPayload, rootDir = process.cwd(), options = {}) {
   const resolvedRoot = path.resolve(rootDir || process.cwd());
+  assertNoAncestorSymlinks(resolvedRoot, 'root directory');
   assertNotSymlinkIfExists(resolvedRoot, 'root directory');
 
   let resolvedOut;
@@ -736,7 +757,16 @@ function runSafeCli(bin, args = [], options = {}) {
     throw new Error('Refusing network CLI invocation in --enclave offline mode');
   }
 
-  const scrubbedEnv = scrubChildEnv(options.env || process.env, options.extraEnv, options);
+  const scrubOptions = options.enclave === true
+    ? {
+        ...options,
+        extraStrip: [
+          ...(Array.isArray(options.extraStrip) ? options.extraStrip : []),
+          ...ENCLAVE_EXTRA_STRIP_ENV_KEYS,
+        ],
+      }
+    : options;
+  const scrubbedEnv = scrubChildEnv(options.env || process.env, options.extraEnv, scrubOptions);
   const hasSep = bin.includes('/') || bin.includes('\\');
   let resolvedBin = bin;
 
@@ -809,6 +839,7 @@ module.exports = {
   DEFAULT_MAX_BUFFER_BYTES,
   SCRUBBED_ENV_KEYS,
   REQUIRED_CHROME_FLAGS,
+  neutralizeControlTags,
   censorSensitiveText,
   censorValue,
   stableSortKeys,

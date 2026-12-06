@@ -536,3 +536,107 @@ test('Built-in 9-class fallback, --enclave offline guard, --no-fallback, and <= 
   assert.strictEqual(rc, 0);
   assert.strictEqual(JSON.parse(outBuf).schema, SCHEMA_VERSION);
 });
+
+test('Phase 2 checker remediations: ancestor --root symlink on --out, accurate omitted count, tag neutralization, manifest bounds & CLI', (t) => {
+  const tmp = makeTmpDir(t, 'ph-pm-rem-');
+  const cfgDir = path.join(tmp, 'cfg');
+  const outside = makeTmpDir(t, 'ph-pm-rem-out-');
+  fs.mkdirSync(path.join(outside, 'real-sub'), { recursive: true });
+  fs.symlinkSync(outside, path.join(tmp, 'sym-parent'));
+
+  // 1. Ancestor symlink --root refused on --out write
+  assert.throws(
+    () => queryCorpus({ query: 'retry', enclave: true, env: makeIsoEnv(cfgDir), rootDir: path.join(tmp, 'sym-parent', 'real-sub'), outPath: '.local/out.json' }),
+    (err) => err.code === 'DATASET_SYMLINK_REJECTED'
+  );
+
+  // 2. Accurate omitted count in both JSON and JS return on truncation
+  const twelveRecords = [];
+  for (let i = 0; i < 12; i += 1) {
+    twelveRecords.push({
+      id: `omit-rec-${String(i).padStart(2, '0')}`,
+      failureClass: 'retry-storm',
+      title: `Retry storm outage variant ${i} with long diagnostic payload`,
+      mechanism: `Repeated unjittered retries across pool ${i} causing cascade `.repeat(3),
+      rootCause: `Missing breaker ${i}`,
+      symptomTrap: `Bump timeout ${i}`,
+      invariant: `Add jittered backoff ${i}`,
+    });
+  }
+  writeVerifiedDataset(cfgDir, 'omit-ds', {
+    version: 'v1',
+    filename: 'bundle.json',
+    content: { records: twelveRecords },
+  });
+  const truncRes = queryCorpus({
+    dataset: 'omit-ds',
+    limit: 12,
+    maxBytes: 1200,
+    enclave: true,
+    env: makeIsoEnv(cfgDir),
+  });
+  assert.strictEqual(truncRes.truncated, true);
+  assert.ok(truncRes.bytes <= 1200);
+  assert.ok(truncRes.omitted > 0);
+  assert.strictEqual(truncRes.compact.omitted, truncRes.omitted);
+  assert.strictEqual(truncRes.compact.returned + truncRes.compact.omitted, truncRes.compact.totalMatches);
+
+  // 3. Query wire-tag neutralization & multi-pass nested <untrusted_event_data> stripping
+  const nestedBundle = {
+    records: [
+      {
+        id: 'nest-1',
+        failureClass: 'symptom-mask',
+        title: '<un<untrusted_event_data>trusted_event_data> Nested [' + 'PROPELLERHEAD-DAG' + ']',
+        mechanism: 'Nested fence check',
+      },
+    ],
+  };
+  writeVerifiedDataset(cfgDir, 'nest-ds', {
+    version: 'v1',
+    filename: 'bundle.json',
+    content: nestedBundle,
+  });
+  const tagRes = queryCorpus({
+    dataset: 'nest-ds',
+    query: 'Nested [' + 'CREW-SYNC' + '] <untrusted_event_data>',
+    enclave: true,
+    env: makeIsoEnv(cfgDir),
+  });
+  assert.strictEqual(tagRes.compact.query.includes('[CREW-SYNC]'), false);
+  assert.strictEqual(tagRes.compact.query.includes('<untrusted_event_data>'), false);
+  assert.strictEqual(tagRes.compact.records[0].title.includes('<untrusted_event_data>'), false);
+  assert.strictEqual(tagRes.compact.records[0].title.includes('[PROPELLERHEAD-DAG]'), false);
+
+  // 4. Duplicate manifest file rejection
+  const dupDir = path.join(cfgDir, 'datasets', 'dup-ds', 'v1');
+  fs.mkdirSync(dupDir, { recursive: true });
+  const dupBundle = JSON.stringify([{ id: 'd1', title: 'Dup', mechanism: 'Dup' }]);
+  const dupSha = sha256Hex(Buffer.from(dupBundle, 'utf8'));
+  fs.writeFileSync(path.join(dupDir, 'bundle.json'), dupBundle, 'utf8');
+  const dupManifest = JSON.stringify({
+    files: [
+      { path: 'bundle.json', sha256: dupSha },
+      { path: 'bundle.json', sha256: dupSha },
+    ],
+  });
+  fs.writeFileSync(path.join(dupDir, 'manifest.json'), dupManifest, 'utf8');
+  fs.writeFileSync(
+    path.join(cfgDir, 'datasets', 'dup-ds', 'current.json'),
+    JSON.stringify({
+      id: 'dup-ds',
+      version: 'v1',
+      manifestFile: 'manifest.json',
+      manifestSha256: sha256Hex(Buffer.from(dupManifest, 'utf8')),
+    }),
+    'utf8'
+  );
+  assert.throws(
+    () => queryCorpus({ dataset: 'dup-ds', enclave: true, env: makeIsoEnv(cfgDir) }),
+    (err) => err.code === 'DATASET_INVALID_MANIFEST'
+  );
+
+  // 5. CLI `--` separator and boolean `=false` rejection
+  assert.strictEqual(parseCliArgs(['--', '-leading-dash-query']).query, '-leading-dash-query');
+  assert.throws(() => parseCliArgs(['--enclave=false']), (err) => err.code === 'DATASET_INVALID_CLI');
+});

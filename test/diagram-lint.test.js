@@ -439,3 +439,80 @@ test('Symlink refusal, static security checks, CLI exit codes, <= 8192B cap & --
   assert.strictEqual(/shell\s*:\s*true/.test(engineSrc), false);
   assert.strictEqual(engineSrc.includes('Math.random('), false);
 });
+
+test('Phase 2 checker remediations: ancestor --root symlink, Mermaid/D2 XSS, benign only=/sequence text, trapezoids & D2 multi-line', (t) => {
+  const tmp = makeTmpDir(t, 'ph-diag-rem-');
+  const outside = makeTmpDir(t, 'ph-diag-rem-out-');
+  writeFiles(outside, {
+    'real-sub/secret.mmd': 'flowchart TD\n  A --> B\n',
+  });
+  fs.symlinkSync(outside, path.join(tmp, 'sym-parent'));
+
+  // 1. Ancestor symlink of --root must be refused on reads and --out writes
+  assert.throws(
+    () => lintDiagramFile('secret.mmd', { rootDir: path.join(tmp, 'sym-parent', 'real-sub'), noCli: true }),
+    /symlink/i
+  );
+  writeFiles(tmp, { 'ok.mmd': 'flowchart TD\n  A --> B\n' });
+  assert.throws(
+    () => lintDiagrams({ paths: ['ok.mmd'], rootDir: path.join(tmp, 'sym-parent', 'real-sub'), noCli: true }),
+    /symlink/i
+  );
+  const { writeOverflowArtifact } = require('../engine/compact');
+  assert.throws(
+    () => writeOverflowArtifact('.local/out.json', { ok: true }, path.join(tmp, 'sym-parent', 'real-sub')),
+    /symlink/i
+  );
+
+  // 2. Mermaid frontmatter, directive, entity-encoded, data:text/html, <svg>, and D2 XSS rejected
+  for (const vec of [
+    '---\ntitle: "<script>alert(1)</script>"\n---\nflowchart TD\n  A --> B\n',
+    '%%{init: {"securityLevel": "loose"}}%%\nflowchart TD\n  A --> B\n',
+    '%%{init: {"x": "<script>alert(1)</script>"}}%%\nflowchart TD\n  A --> B\n',
+    'flowchart TD\n  click A "&#106;avascript:alert(1)"\n',
+    'flowchart TD\n  click A "data:text/html;base64,PHNjcmlwdD4="\n',
+    'flowchart TD\n  A["<svg onload=alert(1)>"] --> B\n',
+  ]) {
+    const res = validateMermaid(vec);
+    assert.strictEqual(res.valid, false, `Expected Mermaid HTML/XSS rejection for: ${vec}`);
+    assert.ok(res.errors.some((e) => e.code === 'MERMAID_UNSAFE_HTML'));
+  }
+
+  for (const d2Xss of [
+    'a: "<script>alert(1)</script>"\n',
+    'a.link: "javascript:alert(1)"\n',
+    'note: |md\n  <iframe src=x></iframe>\n|\n',
+  ]) {
+    const res = validateD2(d2Xss, { noCli: true });
+    assert.strictEqual(res.valid, false, `Expected D2 HTML/XSS rejection for: ${d2Xss}`);
+    assert.ok(res.errors.some((e) => e.code === 'D2_UNSAFE_HTML'));
+  }
+
+  // 3. Benign only=/online=, sequence free-text brackets, edge labels, graph & stateDiagram v1 headers pass
+  assert.strictEqual(validateMermaid('sequenceDiagram\n  C->>S: GET /users?only=active\n  A->>B: Step 1) Check auth :)\n').valid, true);
+  assert.strictEqual(validateMermaid('flowchart TD\n  A["online=true"] -->|fn(a[0])| B\n').valid, true);
+  assert.strictEqual(validateMermaid('graph LR\n  A --> B\n').diagramType, 'graph');
+  assert.strictEqual(validateMermaid('stateDiagram\n  [*] --> Idle\n').valid, true);
+
+  // 4. Trapezoid shapes and multi-shape fallback detect unquoted ()/[]
+  const trapErr = validateMermaid('flowchart TD\n  A[/Trapezoid (v1)\\] --> B\n');
+  assert.strictEqual(trapErr.valid, false);
+  assert.ok(trapErr.errors.some((e) => e.code === 'MERMAID_UNQUOTED_SPECIAL_CHARS'));
+
+  const fallbackErr = validateMermaid('flowchart TD\n  A[(foo) bar] --> B\n');
+  assert.strictEqual(fallbackErr.valid, false);
+  assert.ok(fallbackErr.errors.some((e) => e.code === 'MERMAID_UNQUOTED_SPECIAL_CHARS'));
+
+  // 5. D2 multi-line arrays, raw single quotes, and invalid operator before block string
+  const d2Multi = validateD2("a.class: [\n  primary\n]\np: 'C:\\temp\\'\n", { noCli: true });
+  assert.strictEqual(d2Multi.valid, true, JSON.stringify(d2Multi.errors));
+
+  const d2PreBlockErr = validateD2('a => b: |md\n  hello\n|\n', { noCli: true });
+  assert.strictEqual(d2PreBlockErr.valid, false);
+  assert.ok(d2PreBlockErr.errors.some((e) => e.code === 'D2_INVALID_OPERATOR'));
+
+  // 6. Wire-tag neutralization on Mermaid unknown header & boolean CLI =false rejection
+  const wireRes = validateMermaid('[' + 'CREW-SYNC' + ']\n  A --> B\n');
+  assert.strictEqual(wireRes.errors[0].message.includes('[CREW-SYNC]'), false);
+  assert.throws(() => parseCliArgs(['ok.mmd', '--no-cli=false']), /Boolean flag/);
+});

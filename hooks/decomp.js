@@ -11,6 +11,11 @@ const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
 const { normalizePersona, personaLabel, readGuardStats } = require('./lib');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getRegisteredPersonas } = require('./ensemble');
+const {
+  assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
+  readRegularFileBounded,
+} = require('../lib/fs-safe');
 
 const CONTEXT_BUDGET = Number(process.env.PROPELLERHEAD_CONTEXT_CHARS || 1200);
 const MAX_JSONL_LINE_BYTES = 4096;
@@ -831,7 +836,8 @@ function sanitizeCausalChains(chains, maxChains = 24) {
     const variantsFound = [];
     if (Array.isArray(c.variantsFound)) {
       for (const vf of c.variantsFound) {
-        const cleanFile = sanitizeRelPath(String(vf || ''));
+        const rawVf = vf && typeof vf === 'object' ? vf.file : vf;
+        const cleanFile = sanitizeRelPath(String(rawVf || ''));
         if (cleanFile && !variantsFound.includes(cleanFile) && variantsFound.length < 24) {
           variantsFound.push(cleanFile);
         }
@@ -1130,12 +1136,21 @@ function moduleNameForRelPath(relPath) {
 
 // Reads .neckbeard.json boundaries and architecture.flows (<fromModule>-><toModule>) to compute
 // Upstream Entry Points and Downstream Blast-Radius Modules for any file or module being decomposed or diagnosed.
-function computeBlastRadius(root = process.cwd(), targetModuleOrFile = '') {
-  const nbPath = path.join(root, '.neckbeard.json');
+function computeBlastRadius(root = process.cwd(), targetModuleOrFile = '', preloadedNb = null) {
   let nb = null;
-  try {
-    if (fs.existsSync(nbPath)) nb = JSON.parse(fs.readFileSync(nbPath, 'utf8'));
-  } catch { /* ignore */ }
+  if (preloadedNb && typeof preloadedNb === 'object' && !Array.isArray(preloadedNb)) {
+    nb = preloadedNb;
+  } else {
+    try {
+      const resolvedRoot = path.resolve(root || process.cwd());
+      const nbPath = path.join(resolvedRoot, '.neckbeard.json');
+      assertNoAncestorSymlinks(resolvedRoot, 'root directory');
+      const nbStat = assertNotSymlinkIfExists(nbPath, '.neckbeard.json');
+      if (nbStat && nbStat.isFile()) {
+        nb = JSON.parse(readRegularFileBounded(nbPath, 2 * 1024 * 1024, '.neckbeard.json', resolvedRoot));
+      }
+    } catch { /* ignore */ }
+  }
 
   const rawTarget = String(targetModuleOrFile || '').trim();
   const targetMod = rawTarget.includes('/') && /\.[a-z0-9]+$/i.test(rawTarget)
