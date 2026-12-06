@@ -523,8 +523,8 @@ function sanitizeBoundaryRef(rawBoundary) {
 const ALLOWED_ISOLATION_ENV_VARS = new Set(['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR']);
 
 function pathsOverlap(filePath, forbiddenPath) {
-  const f = String(filePath || '').replace(/\/+$/, '');
-  const p = String(forbiddenPath || '').replace(/\/+$/, '');
+  const f = String(filePath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const p = String(forbiddenPath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   if (!f || !p) return false;
   return f === p || f.startsWith(`${p}/`) || p.startsWith(`${f}/`);
 }
@@ -615,11 +615,11 @@ function validateDagSlices(slices, options = {}) {
   }
 
   const hasCycle = cycles.length > 0;
-  const depths = {};
+  const depthsMap = new Map();
   const ancestors = new Map();
 
   function computeDepthAndAncestors(id, seen = new Set()) {
-    if (depths[id] !== undefined) return depths[id];
+    if (depthsMap.has(id)) return depthsMap.get(id);
     if (seen.has(id)) return 0;
     seen.add(id);
     const node = byId.get(id);
@@ -636,16 +636,28 @@ function validateDagSlices(slices, options = {}) {
       }
     }
     ancestors.set(id, anc);
-    depths[id] = maxParentDepth + 1;
-    return depths[id];
+    const depth = maxParentDepth + 1;
+    depthsMap.set(id, depth);
+    return depth;
   }
 
   for (const id of byId.keys()) {
     computeDepthAndAncestors(id);
   }
 
+  const depths = {};
+  for (const [id, d] of depthsMap.entries()) {
+    if (id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
+    Object.defineProperty(depths, id, {
+      value: d,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
   const layersMap = new Map();
-  for (const [id, d] of Object.entries(depths)) {
+  for (const [id, d] of depthsMap.entries()) {
     if (!layersMap.has(d)) layersMap.set(d, []);
     layersMap.get(d).push(id);
   }
@@ -663,18 +675,23 @@ function validateDagSlices(slices, options = {}) {
       const aAnc = ancestors.get(a.sliceId) || new Set();
       const bAnc = ancestors.get(b.sliceId) || new Set();
       const ordered = aAnc.has(b.sliceId) || bAnc.has(a.sliceId);
-      const sameDepth = depths[a.sliceId] === depths[b.sliceId];
+      const sameDepth = depthsMap.get(a.sliceId) === depthsMap.get(b.sliceId);
       if (!ordered || sameDepth) {
-        const bFiles = new Set(b.files);
+        const seenPairs = new Set();
         for (const f of a.files) {
-          if (bFiles.has(f)) {
-            fileCollisions.push({
-              sliceA: a.sliceId,
-              sliceB: b.sliceId,
-              file: f,
-              depthA: depths[a.sliceId],
-              depthB: depths[b.sliceId],
-            });
+          for (const bf of b.files) {
+            if (pathsOverlap(f, bf)) {
+              const pairKey = `${f}\0${bf}`;
+              if (seenPairs.has(pairKey)) continue;
+              seenPairs.add(pairKey);
+              fileCollisions.push({
+                sliceA: a.sliceId,
+                sliceB: b.sliceId,
+                file: f.toLowerCase() === bf.toLowerCase() ? f : `${f} <-> ${bf}`,
+                depthA: depthsMap.get(a.sliceId),
+                depthB: depthsMap.get(b.sliceId),
+              });
+            }
           }
         }
       }

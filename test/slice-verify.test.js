@@ -13,6 +13,8 @@ const SLICE_VERIFY_CLI = path.join(ROOT, 'engine', 'slice-verify.js');
 const { MAX_OUTPUT_BYTES } = require('../engine/compact');
 const {
   MAX_FLASHMOB_SLICES,
+  parseBudgetMinutes,
+  buildFlashmobPlan,
   verifySlices,
 } = require('../engine/slice-verify');
 
@@ -430,11 +432,26 @@ test('--emit-flashmob schema parity, read-only lanes, wave cap, and blocked expo
   assert.strictEqual(out.flashmobBlockedReason, null);
   assert.strictEqual(out.flashmobPlan.name, 'phase-1-verify');
   assert.strictEqual(out.flashmobPlan.host, 'antigravity');
-  assert.strictEqual(out.flashmobPlan.slices.length, 3);
+  // Default wave 0 emits only depth-0 slices (2 slices); depth-1 SLICE_NEXT is deferred to wave 1
+  assert.strictEqual(out.flashmobPlan.slices.length, 2);
+  assert.ok(out.warnings.some((w) => w.kind === 'flashmob-deferred-waves'));
 
-  // Sorted topologically: depth 0 before depth 1
-  assert.strictEqual(out.flashmobPlan.slices[2].id, 'slice-next');
-  assert.strictEqual(out.flashmobPlan.slices[2].lane, 'decompose');
+  const wave1Res = runSliceVerifyCli([
+    '--root',
+    tmp,
+    '--emit-flashmob',
+    '--wave',
+    '1',
+    '--host',
+    'antigravity',
+    '--no-git-coupling',
+    '--json',
+  ]);
+  assert.strictEqual(wave1Res.status, 0, wave1Res.stderr);
+  const wave1Out = JSON.parse(wave1Res.stdout);
+  assert.strictEqual(wave1Out.flashmobPlan.slices.length, 1);
+  assert.strictEqual(wave1Out.flashmobPlan.slices[0].id, 'slice-next');
+  assert.strictEqual(wave1Out.flashmobPlan.slices[0].lane, 'decompose');
 
   const auditSlice = out.flashmobPlan.slices.find((s) => s.id === 'slice-audit');
   const writeSlice = out.flashmobPlan.slices.find((s) => s.id === 'slice-write');
@@ -446,6 +463,32 @@ test('--emit-flashmob schema parity, read-only lanes, wave cap, and blocked expo
     Object.keys(writeSlice).sort(),
     ['doneWhen', 'id', 'lane', 'owns', 'summary', 'writes']
   );
+
+  // Sequential slices editing same file: wave 0 emits S1 only (zero concurrent writer collision), wave 1 emits S2
+  const seqShared = verifySlices({
+    rootDir: tmp,
+    emitFlashmob: true,
+    gitCoupling: false,
+    slices: [
+      makeValidSlice('S1', { filesInScope: ['src/shared.js'] }),
+      makeValidSlice('S2', { dependsOn: ['S1'], filesInScope: ['src/shared.js'] }),
+    ],
+  });
+  assert.strictEqual(seqShared.rawReport.summary.passed, true);
+  assert.strictEqual(seqShared.rawReport.flashmobPlan.slices.length, 1);
+  assert.strictEqual(seqShared.rawReport.flashmobPlan.slices[0].id, 's1');
+  const seqWave1 = verifySlices({
+    rootDir: tmp,
+    emitFlashmob: true,
+    wave: 1,
+    gitCoupling: false,
+    slices: [
+      makeValidSlice('S1', { filesInScope: ['src/shared.js'] }),
+      makeValidSlice('S2', { dependsOn: ['S1'], filesInScope: ['src/shared.js'] }),
+    ],
+  });
+  assert.strictEqual(seqWave1.rawReport.flashmobPlan.slices.length, 1);
+  assert.strictEqual(seqWave1.rawReport.flashmobPlan.slices[0].id, 's2');
 
   // Gate failure blocks FlashMob plan export
   const blocked = verifySlices({
@@ -563,4 +606,142 @@ test('<= 8192 UTF-8 byte output cap, --out overflow, --enclave, and symlink refu
     fs.readFileSync(path.join(outside, 'target.json'), 'utf8'),
     '{"untouched":true}\n'
   );
+});
+
+test('remediation regressions: 64-char slug termination, wide-wave FlashMob atomicity, INV-LLM-07 budgets & fail-closed validation', (t) => {
+  const tmp = makeTmpDir(t, 'ph-sv-remed-');
+
+  // 1. Two colliding 65-char sliceIds sharing a 64-char prefix must terminate with distinct <=64-char slugs
+  const prefix64 = 'a'.repeat(64);
+  const slugRes = buildFlashmobPlan(
+    [
+      makeValidSlice(`${prefix64}1`, { filesInScope: ['src/one.js'] }),
+      makeValidSlice(`${prefix64}2`, { filesInScope: ['src/two.js'] }),
+    ],
+    { depths: { [`${prefix64}1`]: 0, [`${prefix64}2`]: 0 } },
+    { rootDir: tmp, host: 'antigravity' }
+  );
+  assert.strictEqual(slugRes.plan.slices.length, 2);
+  assert.notStrictEqual(slugRes.plan.slices[0].id, slugRes.plan.slices[1].id);
+  assert.ok(slugRes.plan.slices.every((s) => s.id.length <= 64));
+
+  // 2. Prototype-key sliceId ("toString") does not break DAG depth computation
+  const protoSliceRes = verifySlices({
+    rootDir: tmp,
+    gitCoupling: false,
+    slices: [
+      makeValidSlice('toString', { filesInScope: ['src/ts.js'] }),
+      makeValidSlice('S2', { dependsOn: ['toString'], filesInScope: ['src/s2.js'] }),
+    ],
+  });
+  assert.strictEqual(protoSliceRes.rawReport.summary.passed, true);
+  assert.strictEqual(protoSliceRes.rawReport.topology.depths.toString, 0);
+  assert.strictEqual(protoSliceRes.rawReport.topology.depths.S2, 1);
+
+  // 3. Wide parallel wave preserves intact 8-slice flashmobPlan inside <= 8192B compact output
+  const wideWave = [];
+  for (let i = 1; i <= 150; i += 1) {
+    wideWave.push(
+      makeValidSlice(`WIDE-${String(i).padStart(3, '0')}`, {
+        filesInScope: [`src/wide/w-${i}.js`],
+        doneWhenCommand: `node --check src/wide/w-${i}.js`,
+      })
+    );
+  }
+  const wideRes = verifySlices({
+    rootDir: tmp,
+    top: 200,
+    emitFlashmob: true,
+    gitCoupling: false,
+    slices: wideWave,
+  });
+  assert.ok(wideRes.bytes <= MAX_OUTPUT_BYTES);
+  assert.strictEqual(wideRes.compact.flashmobPlan.slices.length, MAX_FLASHMOB_SLICES);
+
+  // 4. Legacy slice.files cannot smuggle .env.production past validateSliceBriefs
+  const envLeakRes = verifySlices({
+    rootDir: tmp,
+    emitFlashmob: true,
+    gitCoupling: false,
+    slices: [
+      makeValidSlice('ENV1', {
+        filesInScope: ['src/a.js'],
+        files: ['.env.production'],
+      }),
+    ],
+  });
+  assert.strictEqual(envLeakRes.rawReport.summary.passed, false);
+  assert.ok(envLeakRes.rawReport.gates.atomic.briefViolations.some((v) => v.code === 'invalid-files-path'));
+  assert.strictEqual(envLeakRes.rawReport.flashmobPlan, null);
+
+  // 5. INV-LLM-07 sums compound durations and enforces numeric/object/day budgets
+  assert.strictEqual(parseBudgetMinutes('20m 30s'), 20.5);
+  assert.strictEqual(parseBudgetMinutes('1d'), 1440);
+  assert.strictEqual(parseBudgetMinutes(60), 60);
+  assert.strictEqual(parseBudgetMinutes({ hours: 2 }), 120);
+
+  const overBudget = verifySlices({
+    rootDir: tmp,
+    gitCoupling: false,
+    slices: [
+      makeValidSlice('B1', { budget: '20m 30s', filesInScope: ['src/b1.js'] }),
+      makeValidSlice('B2', { budget: 60, filesInScope: ['src/b2.js'] }),
+      makeValidSlice('B3', { budget: { hours: 2 }, filesInScope: ['src/b3.js'] }),
+      makeValidSlice('B4', { budget: '1d', filesInScope: ['src/b4.js'] }),
+    ],
+  });
+  assert.strictEqual(overBudget.rawReport.gates.bounded.passed, false);
+  assert.strictEqual(overBudget.rawReport.gates.bounded.violations.length, 4);
+
+  // 6. Malformed inputs fail closed (invisible chars, non-array dependsOn, non-string paths, empty budget obj, non-array cutline, bogus host)
+  const malformedRes = verifySlices({
+    rootDir: tmp,
+    gitCoupling: false,
+    slices: [
+      {
+        sliceId: 'MAL',
+        goal: '\u200B',
+        filesInScope: [123, true],
+        filesOutOfScope: ['src/out.js'],
+        doneWhenCommand: '\u200B',
+        budget: { foo: '' },
+        reviewer: '\u200B',
+        dependsOn: 'NONEXISTENT_DEP',
+      },
+    ],
+  });
+  assert.strictEqual(malformedRes.rawReport.summary.passed, false);
+  const malCodes = new Set(malformedRes.rawReport.gates.atomic.briefViolations.map((v) => v.code));
+  assert.ok(malCodes.has('invalid-dependsOn'));
+  assert.ok(malCodes.has('missing-goal'));
+  assert.ok(malCodes.has('invalid-filesInScope-path'));
+  assert.ok(malCodes.has('missing-doneWhenCommand'));
+  assert.ok(malCodes.has('missing-budget'));
+  assert.ok(malCodes.has('missing-reviewer'));
+
+  writeFiles(tmp, {
+    '.propellerhead.json': JSON.stringify({
+      dagSlices: [{ sliceId: 'BAD', goal: '', filesInScope: [], filesOutOfScope: [], doneWhenCommand: '', budget: '', reviewer: '' }],
+    }),
+    '.rainmaker.json': JSON.stringify({ activeOutcome: 'Ship', cutline: 'No OAuth' }),
+  });
+  assert.throws(
+    () => verifySlices({ rootDir: tmp, gitCoupling: false }),
+    /cutline must be an array/i
+  );
+
+  // --emit-flashmob --host bogus-host exits 1 even when gates fail
+  writeFiles(tmp, {
+    '.rainmaker.json': JSON.stringify({ activeOutcome: 'Ship', cutline: [] }),
+  });
+  const badHostFail = runSliceVerifyCli([
+    '--root',
+    tmp,
+    '--emit-flashmob',
+    '--host',
+    'bogus-host',
+    '--no-git-coupling',
+  ]);
+  assert.strictEqual(badHostFail.status, 1);
+  assert.strictEqual(JSON.parse(badHostFail.stderr).ok, false);
 });

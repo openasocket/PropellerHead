@@ -3,14 +3,12 @@
 // Automated 6-field brief, RainMaker cutline, parallel worktree-isolation,
 // semantic/temporal coupling, INV-LLM-07 boundedness, and FlashMob plan verifier.
 
-const fs = require('fs');
 const path = require('path');
 
 const {
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
   readRegularFileBounded,
-  parseJsonPlainObject,
 } = require('../lib/fs-safe');
 const {
   MAX_OUTPUT_BYTES,
@@ -23,6 +21,7 @@ const {
   validateDagSlices,
   sanitizeRelPath,
   sanitizeText,
+  stripInvisibleChars,
 } = require('../hooks/decomp');
 const { detectHarness } = require('../hooks/ensemble');
 const {
@@ -186,7 +185,10 @@ function computeStopDir(targetPath, rootDir) {
 }
 
 function loadSlicesInput(options, resolvedRoot) {
-  if (Array.isArray(options.slices)) {
+  if (options.slices !== undefined) {
+    if (!Array.isArray(options.slices)) {
+      throw new Error('Invalid slices option: expected array');
+    }
     return {
       configured: options.slices.length > 0,
       slices: options.slices,
@@ -194,6 +196,22 @@ function loadSlicesInput(options, resolvedRoot) {
       rawIsArray: true,
     };
   }
+
+  const extractSlicesFromObject = (parsedObj) => {
+    if (parsedObj.dagSlices !== undefined) {
+      if (!Array.isArray(parsedObj.dagSlices)) {
+        throw new Error('Invalid slices file: dagSlices must be an array');
+      }
+      return parsedObj.dagSlices;
+    }
+    if (parsedObj.slices !== undefined) {
+      if (!Array.isArray(parsedObj.slices)) {
+        throw new Error('Invalid slices file: slices must be an array');
+      }
+      return parsedObj.slices;
+    }
+    return [];
+  };
 
   if (options.slicesPath) {
     const resolved = resolveUserPath(options.slicesPath, resolvedRoot);
@@ -216,9 +234,7 @@ function loadSlicesInput(options, resolvedRoot) {
     if (!isPlainObject(parsed)) {
       throw new Error('Invalid slices file: expected JSON object or slice array');
     }
-    const slices = Array.isArray(parsed.dagSlices)
-      ? parsed.dagSlices
-      : (Array.isArray(parsed.slices) ? parsed.slices : []);
+    const slices = extractSlicesFromObject(parsed);
     return {
       configured: slices.length > 0,
       slices,
@@ -228,6 +244,7 @@ function loadSlicesInput(options, resolvedRoot) {
   }
 
   const defaultPath = path.join(resolvedRoot, DEFAULT_SLICES_REL);
+  assertNoAncestorSymlinks(defaultPath, 'slices config', resolvedRoot);
   const st = assertNotSymlinkIfExists(defaultPath, 'slices config');
   if (!st) {
     return {
@@ -237,15 +254,12 @@ function loadSlicesInput(options, resolvedRoot) {
       rawIsArray: false,
     };
   }
-  assertNoAncestorSymlinks(defaultPath, 'slices config', resolvedRoot);
   const parsed = readJsonSafe(defaultPath, {
     maxBytes: DEFAULT_MAX_READ_BYTES,
     label: 'slices config',
     stopDir: resolvedRoot,
   });
-  const slices = Array.isArray(parsed.dagSlices)
-    ? parsed.dagSlices
-    : (Array.isArray(parsed.slices) ? parsed.slices : []);
+  const slices = extractSlicesFromObject(parsed);
   return {
     configured: slices.length > 0,
     slices,
@@ -271,7 +285,10 @@ function normalizeCutlineList(rawList) {
 }
 
 function loadRainmakerConfig(options, resolvedRoot) {
-  if (Array.isArray(options.cutline)) {
+  if (options.cutline !== undefined) {
+    if (!Array.isArray(options.cutline)) {
+      throw new Error('Invalid cutline option: expected array');
+    }
     const cutline = normalizeCutlineList(options.cutline);
     return {
       configured: cutline.length > 0,
@@ -281,6 +298,13 @@ function loadRainmakerConfig(options, resolvedRoot) {
     };
   }
 
+  const readCutlineField = (parsed) => {
+    if (parsed.cutline !== undefined && parsed.cutline !== null && !Array.isArray(parsed.cutline)) {
+      throw new Error('Invalid rainmaker config: cutline must be an array');
+    }
+    return normalizeCutlineList(parsed.cutline);
+  };
+
   if (options.rainmakerPath) {
     const resolved = resolveUserPath(options.rainmakerPath, resolvedRoot);
     const stopDir = computeStopDir(resolved, resolvedRoot);
@@ -289,7 +313,7 @@ function loadRainmakerConfig(options, resolvedRoot) {
       label: 'rainmaker config',
       stopDir,
     });
-    const cutline = normalizeCutlineList(parsed.cutline);
+    const cutline = readCutlineField(parsed);
     return {
       configured: true,
       activeOutcome: typeof parsed.activeOutcome === 'string' ? parsed.activeOutcome.trim() : '',
@@ -299,6 +323,7 @@ function loadRainmakerConfig(options, resolvedRoot) {
   }
 
   const defaultPath = path.join(resolvedRoot, DEFAULT_RAINMAKER_REL);
+  assertNoAncestorSymlinks(defaultPath, 'rainmaker config', resolvedRoot);
   const st = assertNotSymlinkIfExists(defaultPath, 'rainmaker config');
   if (!st) {
     return {
@@ -308,13 +333,12 @@ function loadRainmakerConfig(options, resolvedRoot) {
       source: null,
     };
   }
-  assertNoAncestorSymlinks(defaultPath, 'rainmaker config', resolvedRoot);
   const parsed = readJsonSafe(defaultPath, {
     maxBytes: DEFAULT_MAX_READ_BYTES,
     label: 'rainmaker config',
     stopDir: resolvedRoot,
   });
-  const cutline = normalizeCutlineList(parsed.cutline);
+  const cutline = readCutlineField(parsed);
   return {
     configured: true,
     activeOutcome: typeof parsed.activeOutcome === 'string' ? parsed.activeOutcome.trim() : '',
@@ -325,7 +349,7 @@ function loadRainmakerConfig(options, resolvedRoot) {
 
 function getSliceId(slice) {
   if (!slice || typeof slice !== 'object') return '';
-  return String(slice.sliceId || slice.id || '').trim();
+  return stripInvisibleChars(String(slice.sliceId || slice.id || '')).trim();
 }
 
 function extractRawInScopeFiles(slice) {
@@ -405,7 +429,9 @@ function buildAncestorsAndParallelMap(slices, dag) {
       const aAnc = ancestors.get(idA) || new Set();
       const bAnc = ancestors.get(idB) || new Set();
       const ordered = aAnc.has(idB) || bAnc.has(idA);
-      const sameDepth = dag.depths[idA] !== undefined && dag.depths[idA] === dag.depths[idB];
+      const depthA = dag && dag.depths && Object.prototype.hasOwnProperty.call(dag.depths, idA) ? dag.depths[idA] : undefined;
+      const depthB = dag && dag.depths && Object.prototype.hasOwnProperty.call(dag.depths, idB) ? dag.depths[idB] : undefined;
+      const sameDepth = depthA !== undefined && depthA === depthB;
       if (!ordered || sameDepth) {
         parallelMap.get(idA).push(idB);
         parallelMap.get(idB).push(idA);
@@ -535,7 +561,7 @@ function evaluateCutlineCompliance(slices, cutline, dagCutlineViolations = []) {
     for (const s of slices) {
       const sliceId = getSliceId(s) || '(unnamed)';
       const filesText = extractRawInScopeFiles(s).join(' ');
-      const targetText = [
+      const rawTargetText = [
         filesText,
         String(s.goal || ''),
         String(s.summary || ''),
@@ -545,6 +571,7 @@ function evaluateCutlineCompliance(slices, cutline, dagCutlineViolations = []) {
       ]
         .join(' ')
         .toLowerCase();
+      const normalizedTargetText = rawTargetText.replace(/[-_./]+/g, ' ').replace(/\s+/g, ' ');
 
       for (const rawRule of cutline) {
         const cleanRule = String(rawRule || '').trim();
@@ -552,18 +579,19 @@ function evaluateCutlineCompliance(slices, cutline, dagCutlineViolations = []) {
         const phrase = cleanRule
           .toLowerCase()
           .replace(
-            /^(?:no|do\s+not\s+(?:build|add|include|implement)|skip|never\s+add|defer|exclude|out\s+of\s+scope:|cut:)\s+/i,
+            /^(?:no|do\s+not\s+(?:build|add|include|implement|support)|don['’]?t\s+(?:build|add|include|implement|support)|skip|never\s+add|defer|exclude|out\s+of\s+scope:|cut:)\s+/i,
             ''
           )
           .trim();
         if (!phrase) continue;
-        if (phrase.length >= 4) {
-          if (targetText.includes(phrase)) {
+        const normPhrase = phrase.replace(/[-_./]+/g, ' ').replace(/\s+/g, ' ').trim();
+        if (phrase.length > 5) {
+          if (rawTargetText.includes(phrase) || (normPhrase && normalizedTargetText.includes(normPhrase))) {
             pushViolation(sliceId, cleanRule);
           }
         } else if (phrase.length >= 2) {
           const wordRe = new RegExp(`\\b${escapeRegExp(phrase)}\\b`, 'i');
-          if (wordRe.test(targetText)) {
+          if (wordRe.test(rawTargetText) || wordRe.test(normalizedTargetText)) {
             pushViolation(sliceId, cleanRule);
           }
         }
@@ -582,40 +610,61 @@ function evaluateCutlineCompliance(slices, cutline, dagCutlineViolations = []) {
 
 function parseBudgetMinutes(budget) {
   if (budget === null || budget === undefined) return null;
+  if (typeof budget === 'number') {
+    return Number.isFinite(budget) && budget > 0 ? budget : null;
+  }
+
   let text = '';
   if (typeof budget === 'string') {
-    text = budget.trim();
+    text = stripInvisibleChars(budget).trim();
   } else if (isPlainObject(budget)) {
-    const minutesVal = Number(budget.minutes ?? budget.timeoutMinutes ?? budget.wallMinutes);
-    if (Number.isFinite(minutesVal) && minutesVal > 0) return minutesVal;
-    const secsVal = Number(budget.seconds ?? budget.timeoutSecs ?? budget.stuckTimeoutSecs);
-    if (Number.isFinite(secsVal) && secsVal > 0) return secsVal / 60;
-    text = String(budget.wall || budget.time || budget.duration || '').trim();
+    let totalObjMinutes = 0;
+    let foundObjDuration = false;
+    const addField = (rawVal, mult) => {
+      if (rawVal === undefined || rawVal === null) return;
+      const num = Number(rawVal);
+      if (Number.isFinite(num) && num > 0) {
+        totalObjMinutes += num * mult;
+        foundObjDuration = true;
+      }
+    };
+    addField(budget.days, 1440);
+    addField(budget.hours, 60);
+    addField(budget.minutes ?? budget.timeoutMinutes ?? budget.wallMinutes, 1);
+    addField(budget.seconds ?? budget.timeoutSecs ?? budget.stuckTimeoutSecs, 1 / 60);
+    if (foundObjDuration) return totalObjMinutes;
+    text = stripInvisibleChars(String(budget.wall ?? budget.time ?? budget.duration ?? '')).trim();
   }
   if (!text) return null;
 
-  let maxMinutes = null;
-  const re = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
+  let totalMinutes = 0;
+  let matchedAny = false;
+  const re = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
   let match;
   while ((match = re.exec(text)) !== null) {
     const val = Number(match[1]);
     if (!Number.isFinite(val)) continue;
     const unit = match[2].toLowerCase();
     let minutes;
-    if (unit.startsWith('h')) minutes = val * 60;
+    if (unit.startsWith('d')) minutes = val * 1440;
+    else if (unit.startsWith('h')) minutes = val * 60;
     else if (unit.startsWith('s')) minutes = val / 60;
     else minutes = val;
-    if (maxMinutes === null || minutes > maxMinutes) {
-      maxMinutes = minutes;
-    }
+    totalMinutes += minutes;
+    matchedAny = true;
   }
-  return maxMinutes;
+  return matchedAny ? totalMinutes : null;
 }
 
 function hasNonEmptyBudget(budget) {
-  if (typeof budget === 'string') return budget.trim().length > 0;
+  if (typeof budget === 'string') return stripInvisibleChars(budget).trim().length > 0;
   if (typeof budget === 'number') return Number.isFinite(budget) && budget > 0;
-  if (isPlainObject(budget)) return Object.keys(budget).length > 0;
+  if (isPlainObject(budget)) {
+    for (const val of Object.values(budget)) {
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) return true;
+      if (typeof val === 'string' && stripInvisibleChars(val).trim().length > 0) return true;
+    }
+  }
   return false;
 }
 
@@ -646,8 +695,22 @@ function validateSliceBriefs(slices) {
       });
     }
 
+    if (s.dependsOn !== undefined && s.dependsOn !== null) {
+      if (
+        !Array.isArray(s.dependsOn) ||
+        s.dependsOn.some((d) => typeof d !== 'string' || !stripInvisibleChars(d).trim())
+      ) {
+        briefViolations.push({
+          sliceId,
+          code: 'invalid-dependsOn',
+          field: 'dependsOn',
+          detail: 'dependsOn must be an array of non-empty sliceId strings',
+        });
+      }
+    }
+
     // 1. goal
-    if (typeof s.goal !== 'string' || !s.goal.trim()) {
+    if (typeof s.goal !== 'string' || !stripInvisibleChars(s.goal).trim()) {
       briefViolations.push({
         sliceId,
         code: 'missing-goal',
@@ -666,13 +729,35 @@ function validateSliceBriefs(slices) {
       });
     } else {
       for (const rawPath of s.filesInScope) {
-        if (!sanitizeRelPath(String(rawPath ?? ''))) {
+        if (typeof rawPath !== 'string' || !sanitizeRelPath(rawPath)) {
           briefViolations.push({
             sliceId,
             code: 'invalid-filesInScope-path',
             field: 'filesInScope',
             detail: `Invalid or unsafe repo-relative path in filesInScope: ${String(rawPath ?? '')}`,
           });
+        }
+      }
+    }
+
+    if (s.files !== undefined && s.files !== null) {
+      if (!Array.isArray(s.files)) {
+        briefViolations.push({
+          sliceId,
+          code: 'invalid-files',
+          field: 'files',
+          detail: 'Legacy files field must be an array of repo-relative paths when provided',
+        });
+      } else {
+        for (const rawPath of s.files) {
+          if (typeof rawPath !== 'string' || !sanitizeRelPath(rawPath)) {
+            briefViolations.push({
+              sliceId,
+              code: 'invalid-files-path',
+              field: 'files',
+              detail: `Invalid or unsafe repo-relative path in files: ${String(rawPath ?? '')}`,
+            });
+          }
         }
       }
     }
@@ -687,7 +772,7 @@ function validateSliceBriefs(slices) {
       });
     } else {
       for (const rawPath of s.filesOutOfScope) {
-        if (!sanitizeRelPath(String(rawPath ?? ''))) {
+        if (typeof rawPath !== 'string' || !sanitizeRelPath(rawPath)) {
           briefViolations.push({
             sliceId,
             code: 'invalid-filesOutOfScope-path',
@@ -699,7 +784,7 @@ function validateSliceBriefs(slices) {
     }
 
     // 4. doneWhenCommand
-    const cmd = typeof s.doneWhenCommand === 'string' ? s.doneWhenCommand.trim() : '';
+    const cmd = typeof s.doneWhenCommand === 'string' ? stripInvisibleChars(s.doneWhenCommand).trim() : '';
     if (!cmd) {
       briefViolations.push({
         sliceId,
@@ -738,7 +823,7 @@ function validateSliceBriefs(slices) {
     }
 
     // 6. reviewer
-    const reviewer = typeof s.reviewer === 'string' ? s.reviewer.trim() : '';
+    const reviewer = typeof s.reviewer === 'string' ? stripInvisibleChars(s.reviewer).trim() : '';
     if (!reviewer) {
       briefViolations.push({
         sliceId,
@@ -860,14 +945,19 @@ function lintParallelWorktreeIsolation(slices, dag, parallelMap) {
     if (peers.length === 0) continue;
 
     const cmd = typeof s.doneWhenCommand === 'string' ? s.doneWhenCommand.trim() : '';
+    const cmdNoComments = cmd.replace(/(?:^|\s)#.*$/, '');
     const { categories, requiredVars } = classifyIsolationRequirements(cmd);
-    const missingVars = requiredVars.filter((v) => !new RegExp(`\\b${v}\\b`).test(cmd));
+    const missingVars = requiredVars.filter((v) => {
+      const assignNonEmptyRe = new RegExp(`\\b${v}=[^\\s;&|]`);
+      const refRe = new RegExp(`\\$\\{?${v}\\b`);
+      return !assignNonEmptyRe.test(cmdNoComments) && !refRe.test(cmdNoComments);
+    });
 
     if (missingVars.length > 0) {
       violations.push({
         sliceId,
         code: 'missing-worktree-isolation',
-        depth: dag.depths[sliceId] ?? 0,
+        depth: Object.prototype.hasOwnProperty.call(dag.depths, sliceId) ? dag.depths[sliceId] : 0,
         categories,
         missingVars,
         parallelPeers: peers,
@@ -882,7 +972,7 @@ function lintParallelWorktreeIsolation(slices, dag, parallelMap) {
     });
   }
 
-  // Flag parallel slices sharing identical literal isolation values (e.g., same static CREW_PORT_BASE=15000)
+  // Flag parallel slices sharing identical literal isolation values or overlapping port blocks
   const seenDup = new Set();
   for (let i = 0; i < sliceEntries.length; i += 1) {
     for (let j = i + 1; j < sliceEntries.length; j += 1) {
@@ -892,20 +982,31 @@ function lintParallelWorktreeIsolation(slices, dag, parallelMap) {
       for (const varName of ISOLATION_ENV_VARS) {
         const valA = a.assignments.get(varName);
         const valB = b.assignments.get(varName);
-        if (valA && valB && valA === valB) {
+        if (!valA || !valB) continue;
+        let collides = false;
+        if (varName === 'CREW_PORT_BASE') {
+          const portA = Number(valA);
+          const portB = Number(valB);
+          collides = valA === valB || (Number.isFinite(portA) && Number.isFinite(portB) && Math.abs(portA - portB) < 20);
+        } else {
+          const normA = path.posix.normalize(valA.replace(/\\/g, '/')).toLowerCase();
+          const normB = path.posix.normalize(valB.replace(/\\/g, '/')).toLowerCase();
+          collides = normA === normB;
+        }
+        if (collides) {
           const pair = [a.sliceId, b.sliceId].sort(compareCodeUnits);
-          const key = `${pair[0]}\0${pair[1]}\0${varName}\0${valA}`;
+          const key = `${pair[0]}\0${pair[1]}\0${varName}\0${valA}\0${valB}`;
           if (seenDup.has(key)) continue;
           seenDup.add(key);
           violations.push({
             sliceId: pair[0],
             peerSliceId: pair[1],
             code: 'duplicate-isolation-value',
-            depth: dag.depths[pair[0]] ?? 0,
+            depth: Object.prototype.hasOwnProperty.call(dag.depths, pair[0]) ? dag.depths[pair[0]] : 0,
             categories: ['shared-isolation-literal'],
             missingVars: [varName],
             parallelPeers: [pair[1]],
-            detail: `Parallel slices ${pair[0]} and ${pair[1]} reuse identical literal ${varName}=${valA}`,
+            detail: `Parallel slices ${pair[0]} and ${pair[1]} reuse colliding literal ${varName} (${valA} vs ${valB})`,
           });
         }
       }
@@ -980,9 +1081,9 @@ function runCouplingChecks(resolvedRoot, loadedSlices, options) {
     for (const [k, w] of g.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
   } else {
     const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
+    assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
     const st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
     if (st) {
-      assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
       const g = loadRustyGraphifyGraph(defaultGraph, resolvedRoot, {
         maxGraphBytes: options.maxGraphBytes ?? DEFAULT_MAX_GRAPH_BYTES,
       });
@@ -1073,11 +1174,17 @@ function resolveFlashmobHost(options) {
 }
 
 function resolveFlashmobLane(slice) {
-  const explicitLane = typeof slice.lane === 'string' ? slice.lane.trim().toLowerCase() : '';
-  if (explicitLane && VALID_FLASHMOB_LANES.has(explicitLane)) {
+  if (slice.lane !== undefined && slice.lane !== null && String(slice.lane).trim() !== '') {
+    const explicitLane = String(slice.lane).trim().toLowerCase();
+    if (!VALID_FLASHMOB_LANES.has(explicitLane)) {
+      throw new Error(`Invalid FlashMob lane "${slice.lane}"`);
+    }
     return explicitLane;
   }
   const owner = typeof slice.owner === 'string' ? slice.owner.trim().toLowerCase() : '';
+  if (owner === 'headhoncho' || owner === 'coordinator') {
+    throw new Error(`Owner "${owner}" is coordinator-only and cannot be assigned as a FlashMob worker slice`);
+  }
   if (owner && Object.prototype.hasOwnProperty.call(OWNER_TO_FLASHMOB_LANE, owner)) {
     return OWNER_TO_FLASHMOB_LANE[owner];
   }
@@ -1087,29 +1194,42 @@ function resolveFlashmobLane(slice) {
 function buildFlashmobPlan(slices, dag, options = {}) {
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
   const host = resolveFlashmobHost(options);
+  const waveDepth = options.wave !== undefined ? options.wave : 0;
+  if (!Number.isInteger(waveDepth) || waveDepth < 0) {
+    throw new Error(`Invalid FlashMob wave depth (expected integer >= 0): ${options.wave}`);
+  }
+
   const firstParent = slices.find((s) => s && typeof s.parentTaskId === 'string' && s.parentTaskId.trim());
   const baseName =
     options.name ||
     (firstParent ? `${firstParent.parentTaskId}-slices` : `${path.basename(resolvedRoot)}-slices`);
   const name = toSafeSlug(baseName, 'propellerhead-slices');
 
+  const getDepth = (id) =>
+    dag && dag.depths && Object.prototype.hasOwnProperty.call(dag.depths, id) ? dag.depths[id] : 0;
+
   const ordered = [...slices].sort((a, b) => {
     const idA = getSliceId(a);
     const idB = getSliceId(b);
-    const depthA = dag && dag.depths && dag.depths[idA] !== undefined ? dag.depths[idA] : 0;
-    const depthB = dag && dag.depths && dag.depths[idB] !== undefined ? dag.depths[idB] : 0;
-    return (depthA - depthB) || compareCodeUnits(idA, idB);
+    return (getDepth(idA) - getDepth(idB)) || compareCodeUnits(idA, idB);
   });
 
-  const truncatedWave = ordered.length > MAX_FLASHMOB_SLICES;
-  const waveSlices = ordered.slice(0, MAX_FLASHMOB_SLICES);
+  const waveCandidates = ordered.filter((s) => getDepth(getSliceId(s)) === waveDepth);
+  const deferredWaveCount = ordered.length - waveCandidates.length;
+  const truncatedWave = waveCandidates.length > MAX_FLASHMOB_SLICES;
+  const waveSlices = waveCandidates.slice(0, MAX_FLASHMOB_SLICES);
   const usedIds = new Set();
 
   const mapped = waveSlices.map((s, idx) => {
     const rawId = getSliceId(s) || `slice-${idx + 1}`;
-    let id = toSafeSlug(rawId, `slice-${idx + 1}`);
+    const baseSlug = toSafeSlug(rawId, `slice-${idx + 1}`);
+    let id = baseSlug;
+    let attempt = 2;
     while (usedIds.has(id)) {
-      id = toSafeSlug(`${id}-${idx + 1}`, `slice-${idx + 1}`);
+      const suffix = `-${attempt}`;
+      const head = baseSlug.slice(0, Math.max(1, 64 - suffix.length)).replace(/-+$/, '') || 's';
+      id = `${head}${suffix}`;
+      attempt += 1;
     }
     usedIds.add(id);
 
@@ -1117,7 +1237,7 @@ function buildFlashmobPlan(slices, dag, options = {}) {
     const rawFiles = extractRawInScopeFiles(s);
     const owns = [];
     for (const f of rawFiles) {
-      const clean = sanitizeRelPath(f) || normalizeRelPath(f, resolvedRoot);
+      const clean = sanitizeRelPath(f);
       if (clean && !owns.includes(clean)) owns.push(clean);
     }
     const writes = READ_ONLY_FLASHMOB_LANES.has(lane) ? false : (s.writes !== false);
@@ -1134,13 +1254,32 @@ function buildFlashmobPlan(slices, dag, options = {}) {
     };
   });
 
+  // Assert case-insensitive + directory-prefix disjointness across concurrent writers in this wave
+  const writers = mapped.filter((s) => s.writes);
+  for (let i = 0; i < writers.length; i += 1) {
+    for (let j = i + 1; j < writers.length; j += 1) {
+      for (const pathA of writers[i].owns) {
+        for (const pathB of writers[j].owns) {
+          if (pathsOverlapCaseInsensitive(pathA, pathB)) {
+            throw new Error(
+              `FlashMob wave ${waveDepth} writer conflict between ${writers[i].id} (${pathA}) and ${writers[j].id} (${pathB})`
+            );
+          }
+        }
+      }
+    }
+  }
+
   return {
     plan: {
       name,
       host,
       slices: mapped,
     },
+    wave: waveDepth,
+    deferredWaveCount,
     truncatedWave,
+    totalWaveSlices: waveCandidates.length,
     totalInputSlices: ordered.length,
   };
 }
@@ -1217,16 +1356,31 @@ function verifySlices(options = {}) {
   let flashmobPlan = null;
   let flashmobBlockedReason = null;
   if (options.emitFlashmob === true) {
+    // Validate --host and --wave eagerly even if gates fail
+    resolveFlashmobHost(options);
+    const waveDepth = options.wave !== undefined ? options.wave : 0;
+    if (!Number.isInteger(waveDepth) || waveDepth < 0) {
+      throw new Error(`Invalid FlashMob wave depth (expected integer >= 0): ${options.wave}`);
+    }
     if (passed) {
       const exported = buildFlashmobPlan(slices, dag, {
         ...options,
         rootDir: resolvedRoot,
       });
       flashmobPlan = exported.plan;
+      if (exported.deferredWaveCount > 0) {
+        warnings.push({
+          kind: 'flashmob-deferred-waves',
+          wave: exported.wave,
+          deferredSlices: exported.deferredWaveCount,
+          detail: `FlashMob wave ${exported.wave} emitted ${exported.plan.slices.length} slices; ${exported.deferredWaveCount} slices in other DAG depth layers deferred to subsequent waves`,
+        });
+      }
       if (exported.truncatedWave) {
         warnings.push({
           kind: 'flashmob-wave-cap',
-          detail: `FlashMob wave capped at ${MAX_FLASHMOB_SLICES} of ${exported.totalInputSlices} slices; schedule remaining depth layers in wave 2`,
+          wave: exported.wave,
+          detail: `FlashMob wave ${exported.wave} capped at ${MAX_FLASHMOB_SLICES} of ${exported.totalWaveSlices} wave slices; schedule overflow in subsequent waves`,
         });
       }
     } else {
@@ -1312,14 +1466,27 @@ function verifySlices(options = {}) {
     });
   }
 
-  const compactCandidate = {
+  const allDepthKeys = Object.keys(dag.depths).sort(compareCodeUnits);
+  const compactDepths = {};
+  const depthsTruncated = allDepthKeys.length > top;
+  for (const k of depthsTruncated ? allDepthKeys.slice(0, top) : allDepthKeys) {
+    Object.defineProperty(compactDepths, k, {
+      value: dag.depths[k],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  const buildCompactCandidate = (planObj, blockedReason) => ({
     ok: true,
     schema: SCHEMA_VERSION,
     enclave: Boolean(options.enclave),
     slicesSource: loadedSlices.source,
     summary,
     topology: {
-      depths: dag.depths,
+      depths: compactDepths,
+      ...(depthsTruncated ? { depthsTruncated: true, depthCount: allDepthKeys.length } : {}),
       layers: dag.layers.slice(0, top),
       hasCycle: dag.hasCycle,
       cycles: dag.cycles.slice(0, top),
@@ -1357,16 +1524,33 @@ function verifySlices(options = {}) {
       },
     },
     warnings: warnings.slice(0, top),
-    ...(options.emitFlashmob === true ? { flashmobPlan, flashmobBlockedReason } : {}),
+    ...(options.emitFlashmob === true ? { flashmobPlan: planObj, flashmobBlockedReason: blockedReason } : {}),
     ...(overflowResult ? { fullReportPath: overflowResult.relativePath } : {}),
-  };
+  });
 
-  const compacted = compactPayload(compactCandidate, {
-    maxBytes: options.maxBytes !== undefined ? options.maxBytes : MAX_OUTPUT_BYTES,
+  const maxCompactBytes = options.maxBytes !== undefined ? options.maxBytes : MAX_OUTPUT_BYTES;
+  let compacted = compactPayload(buildCompactCandidate(flashmobPlan, flashmobBlockedReason), {
+    maxBytes: maxCompactBytes,
     rootDir: resolvedRoot,
     fullReportPath: overflowResult ? overflowResult.relativePath : null,
+    atomicKeys: ['flashmobPlan'],
     trailingNewline: true,
   });
+
+  if (options.emitFlashmob === true && flashmobPlan !== null && !compacted.data.flashmobPlan) {
+    compacted = compactPayload(
+      buildCompactCandidate(
+        null,
+        'FlashMob plan omitted from 8 KiB compact view; read fullReportPath'
+      ),
+      {
+        maxBytes: maxCompactBytes,
+        rootDir: resolvedRoot,
+        fullReportPath: overflowResult ? overflowResult.relativePath : null,
+        trailingNewline: true,
+      }
+    );
+  }
 
   return {
     rawReport,
@@ -1404,6 +1588,7 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     top: DEFAULT_TOP,
     host: undefined,
     name: undefined,
+    wave: 0,
     strict: false,
     help: false,
   };
@@ -1485,6 +1670,16 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     if (flag === '--name') {
       const res = takeValue(argv, i, inlineVal, flag);
       opts.name = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--wave') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      const rawWave = String(res.val).trim();
+      if (!/^\d+$/.test(rawWave)) {
+        throw new Error(`Invalid --wave value (expected non-negative integer): ${res.val}`);
+      }
+      opts.wave = Number.parseInt(rawWave, 10);
       i = res.nextIndex;
       continue;
     }

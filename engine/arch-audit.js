@@ -254,6 +254,15 @@ function loadRustyGraphifyGraph(graphPath, rootDir, options = {}) {
     stopDir,
   });
 
+  if (parsed.nodes !== undefined && !Array.isArray(parsed.nodes)) {
+    throw new Error('Invalid graph.json: nodes must be an array');
+  }
+  if (parsed.edges !== undefined && !Array.isArray(parsed.edges)) {
+    throw new Error('Invalid graph.json: edges must be an array');
+  }
+  if (parsed.links !== undefined && !Array.isArray(parsed.links)) {
+    throw new Error('Invalid graph.json: links must be an array');
+  }
   const nodesList = Array.isArray(parsed.nodes) ? parsed.nodes : [];
   const edgesList = Array.isArray(parsed.edges)
     ? parsed.edges
@@ -561,9 +570,16 @@ function runOptionalCliAnalyzers(rootDir, options = {}) {
   const fileNodes = new Set();
   const edgeWeights = new Map();
 
-  const hasCargo = fs.existsSync(path.join(resolvedRoot, 'Cargo.toml'));
+  const pathExistsNonSymlink = (targetPath) => {
+    try {
+      return Boolean(assertNotSymlinkIfExists(targetPath, 'project probe'));
+    } catch {
+      return false;
+    }
+  };
+  const hasCargo = pathExistsNonSymlink(path.join(resolvedRoot, 'Cargo.toml'));
   const hasJsSource = ['package.json', 'engine', 'hooks', 'lib', 'src'].some((p) =>
-    fs.existsSync(path.join(resolvedRoot, p))
+    pathExistsNonSymlink(path.join(resolvedRoot, p))
   );
 
   const probes = [];
@@ -594,12 +610,14 @@ function runOptionalCliAnalyzers(rootDir, options = {}) {
       args: options.enclave ? ['dependencies', '--offline'] : ['dependencies'],
       parse: () => ({ fileNodes: new Set(), edgeWeights: new Map() }),
     });
-    probes.push({
-      id: 'cargo-bloat',
-      bins: ['cargo-bloat'],
-      args: options.enclave ? ['--offline', '--message-format=json'] : ['--message-format=json'],
-      parse: () => ({ fileNodes: new Set(), edgeWeights: new Map() }),
-    });
+    if (options.includeCargoBloat === true) {
+      probes.push({
+        id: 'cargo-bloat',
+        bins: ['cargo-bloat'],
+        args: options.enclave ? ['--offline', '--message-format=json'] : ['--message-format=json'],
+        parse: () => ({ fileNodes: new Set(), edgeWeights: new Map() }),
+      });
+    }
   }
 
   for (const probe of probes) {
@@ -844,19 +862,68 @@ function computeModuleMetrics(graphModel) {
   return { fileMetrics, hotspots, moduleInstability, fanInByFile };
 }
 
+function matchSegmentGlob(seg, pat) {
+  if (pat === '*') return true;
+  if (!pat.includes('*')) return seg === pat;
+  const parts = pat.split('*');
+  let idx = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part === '') continue;
+    if (i === 0) {
+      if (!seg.startsWith(part)) return false;
+      idx = part.length;
+    } else if (i === parts.length - 1) {
+      if (!seg.endsWith(part) || seg.length - part.length < idx) return false;
+      idx = seg.length;
+    } else {
+      const found = seg.indexOf(part, idx);
+      if (found === -1) return false;
+      idx = found + part.length;
+    }
+  }
+  return true;
+}
+
+function globMatchSegments(pathSegs, patSegs) {
+  const m = patSegs.length;
+  const n = pathSegs.length;
+  let dp = new Uint8Array(n + 1);
+  dp[0] = 1;
+  for (let i = 0; i < m; i += 1) {
+    const p = patSegs[i];
+    const next = new Uint8Array(n + 1);
+    if (p === '**') {
+      let seenTrue = false;
+      for (let j = 0; j <= n; j += 1) {
+        if (dp[j]) seenTrue = true;
+        if (seenTrue) next[j] = 1;
+      }
+    } else {
+      for (let j = 0; j < n; j += 1) {
+        if (dp[j] && matchSegmentGlob(pathSegs[j], p)) {
+          next[j + 1] = 1;
+        }
+      }
+    }
+    dp = next;
+  }
+  return dp[n] === 1;
+}
+
 function matchesPattern(relPath, pattern) {
   const norm = String(pattern || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (!norm) return false;
   if (relPath === norm) return true;
   if (norm.endsWith('/')) return relPath.startsWith(norm);
   if (norm.endsWith('/**')) return relPath.startsWith(norm.slice(0, -2));
-  if (norm.endsWith('/*')) return relPath.startsWith(norm.slice(0, -1));
   if (!norm.includes('/') && !norm.includes('*')) {
     return moduleNameForRelPath(relPath) === norm || relPath.startsWith(`${norm}/`);
   }
   if (norm.includes('*')) {
-    const escaped = norm.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-    return new RegExp(`^${escaped}$`).test(relPath);
+    const pathSegs = String(relPath || '').split('/').filter(Boolean);
+    const patSegs = norm.split('/').filter(Boolean);
+    return globMatchSegments(pathSegs, patSegs);
   }
   return relPath.startsWith(`${norm}/`);
 }
@@ -955,12 +1022,14 @@ function detectLayerViolations(edges, layerSpec) {
         });
       }
 
+      // Outer layers have lower rank numbers (e.g. ui=1 -> api=2 -> domain=3 -> db=4);
+      // inner/deeper layers depending upward on outer layers is a rank-inversion.
       if (
         fromLayerObj &&
         toLayerObj &&
         Number.isFinite(fromLayerObj.rank) &&
         Number.isFinite(toLayerObj.rank) &&
-        fromLayerObj.rank < toLayerObj.rank
+        fromLayerObj.rank > toLayerObj.rank
       ) {
         pushViolation({
           from: edge.from,
@@ -968,7 +1037,7 @@ function detectLayerViolations(edges, layerSpec) {
           fromLayer,
           toLayer,
           kind: 'rank-inversion',
-          rule: `rank(${fromLayer}:${fromLayerObj.rank})<rank(${toLayer}:${toLayerObj.rank})`,
+          rule: `rank(${fromLayer}:${fromLayerObj.rank})>rank(${toLayer}:${toLayerObj.rank})`,
         });
       }
     }
@@ -1111,7 +1180,7 @@ function analyzeSliceBoundaries(slices, edges, coChangePairs = [], options = {})
   const dag = validateDagSlices(slices);
   const ancestors = buildSliceAncestors(slices);
 
-  const fileOwners = new Map();
+  const sliceOwnedPaths = [];
   for (const s of slices) {
     if (!s || typeof s !== 'object') continue;
     const id = String(s.sliceId || s.id || '').trim();
@@ -1120,13 +1189,31 @@ function analyzeSliceBoundaries(slices, edges, coChangePairs = [], options = {})
       ...(Array.isArray(s.filesInScope) ? s.filesInScope : []),
       ...(Array.isArray(s.files) ? s.files : []),
     ];
+    const owned = [];
     for (const raw of rawFiles) {
       const f = normalizeRelPath(String(raw || ''), options.rootDir || process.cwd()) || String(raw || '').trim();
       if (!f) continue;
-      if (!fileOwners.has(f)) fileOwners.set(f, []);
-      if (!fileOwners.get(f).includes(id)) fileOwners.get(f).push(id);
+      const lower = f.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (lower && !owned.includes(lower)) owned.push(lower);
     }
+    if (owned.length > 0) sliceOwnedPaths.push({ id, owned });
   }
+
+  const ownerCache = new Map();
+  const getOwnersForFile = (relFile) => {
+    const key = String(relFile || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    if (!key) return [];
+    if (ownerCache.has(key)) return ownerCache.get(key);
+    const owners = [];
+    for (const entry of sliceOwnedPaths) {
+      if (entry.owned.some((own) => key === own || key.startsWith(`${own}/`) || own.startsWith(`${key}/`))) {
+        owners.push(entry.id);
+      }
+    }
+    ownerCache.set(key, owners);
+    return owners;
+  };
+  const getDepth = (id) => (Object.prototype.hasOwnProperty.call(dag.depths, id) ? dag.depths[id] : 0);
 
   const crossSliceCouplings = [];
   const seen = new Set();
@@ -1139,14 +1226,14 @@ function analyzeSliceBoundaries(slices, edges, coChangePairs = [], options = {})
 
   for (const edge of edges) {
     if (edge.from === edge.to) continue;
-    const ownersA = fileOwners.get(edge.from) || [];
-    const ownersB = fileOwners.get(edge.to) || [];
+    const ownersA = getOwnersForFile(edge.from);
+    const ownersB = getOwnersForFile(edge.to);
     for (const sliceA of ownersA) {
       for (const sliceB of ownersB) {
         if (sliceA === sliceB) continue;
         const aAnc = ancestors.get(sliceA) || new Set();
         const bAnc = ancestors.get(sliceB) || new Set();
-        const sameDepth = dag.depths[sliceA] === dag.depths[sliceB];
+        const sameDepth = getDepth(sliceA) === getDepth(sliceB);
         const ordered = aAnc.has(sliceB) || bAnc.has(sliceA);
 
         if (bAnc.has(sliceA) && !aAnc.has(sliceB)) {
@@ -1173,14 +1260,14 @@ function analyzeSliceBoundaries(slices, edges, coChangePairs = [], options = {})
   }
 
   for (const pair of coChangePairs) {
-    const ownersA = fileOwners.get(pair.fileA) || [];
-    const ownersB = fileOwners.get(pair.fileB) || [];
+    const ownersA = getOwnersForFile(pair.fileA);
+    const ownersB = getOwnersForFile(pair.fileB);
     for (const sliceA of ownersA) {
       for (const sliceB of ownersB) {
         if (sliceA === sliceB) continue;
         const aAnc = ancestors.get(sliceA) || new Set();
         const bAnc = ancestors.get(sliceB) || new Set();
-        const sameDepth = dag.depths[sliceA] === dag.depths[sliceB];
+        const sameDepth = getDepth(sliceA) === getDepth(sliceB);
         const ordered = aAnc.has(sliceB) || bAnc.has(sliceA);
         if (!ordered || sameDepth) {
           pushCoupling({
@@ -1287,7 +1374,17 @@ function analyzeGitCoupling(rootDir, fanInByFile, edgeSet, options = {}) {
 
   const logRes = runSafeCli(
     'git',
-    ['log', '--no-merges', '--name-only', '--pretty=format:---COMMIT---%H', '-n', String(window)],
+    [
+      '-c',
+      'core.quotepath=false',
+      'log',
+      '--relative',
+      '--no-merges',
+      '--name-only',
+      '--pretty=format:---COMMIT---%H',
+      '-n',
+      String(window),
+    ],
     {
       cwd: resolvedRoot,
       env: options.env,
@@ -1417,15 +1514,52 @@ function readOptionalConfigJson(explicitPath, defaultRel, rootDir, label) {
     return { loaded: true, data, relPath: normalizeRelPath(resolved, resolvedRoot) || path.basename(resolved) };
   }
   const defaultPath = path.join(resolvedRoot, defaultRel);
+  assertNoAncestorSymlinks(defaultPath, label, resolvedRoot);
   const st = assertNotSymlinkIfExists(defaultPath, label);
   if (!st) return { loaded: false, data: null, relPath: null };
-  assertNoAncestorSymlinks(defaultPath, label, resolvedRoot);
   const data = readJsonSafe(defaultPath, {
     maxBytes: DEFAULT_MAX_CONFIG_BYTES,
     label,
     stopDir: resolvedRoot,
   });
   return { loaded: true, data, relPath: defaultRel.replace(/\\/g, '/') };
+}
+
+function loadSlicesArrForAudit(slicesPath, resolvedRoot) {
+  let rawData = null;
+  if (slicesPath) {
+    const resolved = resolveUserPath(slicesPath, resolvedRoot);
+    const stopDir = computeStopDir(resolved, resolvedRoot);
+    const raw = readRegularFileBounded(resolved, DEFAULT_MAX_CONFIG_BYTES, 'slices config', stopDir);
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(`Invalid slices config: ${err && err.message ? err.message : String(err)}`);
+    }
+    if (Array.isArray(parsed)) return parsed;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid slices config: expected JSON plain object or slice array');
+    }
+    rawData = parsed;
+  } else {
+    const cfg = readOptionalConfigJson(null, DEFAULT_SLICES_REL, resolvedRoot, 'slices config');
+    if (!cfg.loaded) return [];
+    rawData = cfg.data;
+  }
+  if (rawData.dagSlices !== undefined) {
+    if (!Array.isArray(rawData.dagSlices)) {
+      throw new Error('Invalid slices config: dagSlices must be an array');
+    }
+    return rawData.dagSlices;
+  }
+  if (rawData.slices !== undefined) {
+    if (!Array.isArray(rawData.slices)) {
+      throw new Error('Invalid slices config: slices must be an array');
+    }
+    return rawData.slices;
+  }
+  return [];
 }
 
 function auditArchitecture(options = {}) {
@@ -1461,9 +1595,9 @@ function auditArchitecture(options = {}) {
     for (const [k, w] of g.edgeWeights.entries()) addEdge(mergedEdges, k.split('\0')[0], k.split('\0')[1], w);
   } else {
     const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
+    assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
     const st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
     if (st) {
-      assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
       const g = loadRustyGraphifyGraph(defaultGraph, resolvedRoot, options);
       graphLoadedFromRusty = true;
       rustyCrossFileEdges = g.crossFileEdgeCount;
@@ -1504,11 +1638,7 @@ function auditArchitecture(options = {}) {
   const layersCfg = readOptionalConfigJson(options.layersPath, DEFAULT_LAYERS_REL, resolvedRoot, 'layers config');
   const layerReport = detectLayerViolations(graphModel.edges, layersCfg.data);
 
-  const slicesCfg = readOptionalConfigJson(options.slicesPath, DEFAULT_SLICES_REL, resolvedRoot, 'slices config');
-  const slicesArr =
-    slicesCfg.data && Array.isArray(slicesCfg.data.dagSlices)
-      ? slicesCfg.data.dagSlices
-      : (slicesCfg.data && Array.isArray(slicesCfg.data.slices) ? slicesCfg.data.slices : []);
+  const slicesArr = loadSlicesArrForAudit(options.slicesPath, resolvedRoot);
 
   const edgeSet = new Set(graphModel.edges.map((e) => `${e.from}\0${e.to}`));
   const gitCoupling = options.gitCoupling === true

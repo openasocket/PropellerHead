@@ -16,6 +16,7 @@ const {
   SCRUBBED_ENV_KEYS,
   REQUIRED_CHROME_FLAGS,
   writeOverflowArtifact,
+  compactPayload,
   formatCompactJson,
   scrubChildEnv,
   assertSafeChromeLaunch,
@@ -25,6 +26,7 @@ const {
   buildGraphModel,
   findCircularDependencies,
   computeModuleMetrics,
+  detectLayerViolations,
   analyzeSliceBoundaries,
   auditArchitecture,
 } = require('../engine/arch-audit');
@@ -287,7 +289,7 @@ test('layer violations against .neckbeard.json flows/boundaries and explicit --l
     'declared flow api->domain must not violate'
   );
 
-  // 2. Explicit --layers spec
+  // 2. Explicit --layers spec (including rank-inversion polarity verification)
   const specAudit = auditArchitecture({
     rootDir: tmp,
     layersPath: 'layers-spec.json',
@@ -295,11 +297,28 @@ test('layer violations against .neckbeard.json flows/boundaries and explicit --l
   });
   assert.strictEqual(specAudit.rawReport.layerViolations.configured, true);
   assert.strictEqual(specAudit.rawReport.layerViolations.source, 'layers-spec');
-  const specKinds = new Set(specAudit.rawReport.layerViolations.items.map((v) => v.kind));
+  const specItems = specAudit.rawReport.layerViolations.items;
+  const specKinds = new Set(specItems.map((v) => v.kind));
   assert.ok(specKinds.has('forbidden-rule'));
   assert.ok(specKinds.has('layer-deny'));
   assert.ok(specKinds.has('layer-allowlist'));
   assert.ok(specKinds.has('rank-inversion'));
+  assert.ok(
+    specItems.some(
+      (v) => v.kind === 'rank-inversion' && v.from === 'db/store.js' && v.to === 'api/handler.js'
+    ),
+    'upward db -> api dependency must trigger rank-inversion'
+  );
+  assert.strictEqual(
+    specItems.some(
+      (v) =>
+        v.kind === 'rank-inversion' &&
+        ((v.from === 'api/handler.js' && v.to === 'domain/service.js') ||
+          (v.from === 'domain/service.js' && v.to === 'db/store.js'))
+    ),
+    false,
+    'valid outer->inner downward dependencies must NOT trigger rank-inversion'
+  );
 });
 
 test('slice boundary disjointness, reversed-dependency-order, and parallel-import-coupling checks', () => {
@@ -703,4 +722,105 @@ test('engine modules contain zero Math.random() or shell: true patterns', () => 
     assert.strictEqual(/\bMath\.random\s*\(/.test(src), false, `${rel} must not use Math.random()`);
     assert.strictEqual(/shell\s*:\s*true/.test(src), false, `${rel} must not enable shell: true`);
   }
+});
+
+test('hardening regressions: proto pollution, key/overflow redaction, absolute outPath, Chrome variants/symlinks, linear glob & DAG prefixes', (t) => {
+  const tmp = makeTmpDir(t, 'ph-remediate-');
+
+  // 1. Prototype-pollution key ("__proto__") and untrusted fullReportPath / key secret censoring
+  const fakeToken = ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8'].join('_');
+  const pollutedInput = JSON.parse(
+    `{"__proto__":{"polluted":true},"items":${JSON.stringify(Array.from({ length: 120 }, (_, i) => `item-${i}`))},"${fakeToken}":"val","fullReportPath":"${fakeToken}"}`
+  );
+  const compactedProto = compactPayload(pollutedInput, { maxBytes: 1024 });
+  assert.strictEqual(compactedProto.data.polluted, undefined);
+  assert.strictEqual(Object.prototype.polluted, undefined);
+  assert.strictEqual(compactedProto.json.includes(fakeToken), false);
+  assert.ok(compactedProto.omitted > 0);
+  assert.ok(Array.isArray(compactedProto.data.items));
+
+  // 2. writeOverflowArtifact censors secrets by default and blocks absolute paths outside root unless opted in
+  const overflowWithSecret = writeOverflowArtifact('.local/redacted.json', { secret: fakeToken }, tmp);
+  const overflowDisk = fs.readFileSync(overflowWithSecret.path, 'utf8');
+  assert.strictEqual(overflowDisk.includes(fakeToken), false);
+
+  const outsideDir = makeTmpDir(t, 'ph-abs-out-');
+  const outsideAbs = path.join(outsideDir, 'escape.json');
+  assert.throws(
+    () => writeOverflowArtifact(outsideAbs, { ok: true }, tmp),
+    /escaping root/i
+  );
+  const allowedAbs = writeOverflowArtifact(outsideAbs, { ok: true }, tmp, { allowOutsideRoot: true });
+  assert.strictEqual(allowedAbs.path, outsideAbs);
+
+  // 3. Chrome/CDP policy guard catches variants, conflicting --password-store, and symlink aliases
+  for (const bin of ['headless_shell', 'microsoft-edge-stable', 'brave-browser-stable', 'google-chrome-canary']) {
+    assert.throws(() => assertSafeChromeLaunch(bin, ['--headless']), /required keychain policy flags/i);
+  }
+  assert.throws(
+    () =>
+      assertSafeChromeLaunch('chrome', [
+        '--use-mock-keychain',
+        '--password-store=basic',
+        '--password-store=gnome',
+      ]),
+    /non-basic --password-store/i
+  );
+  if (process.platform !== 'win32') {
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const realChrome = path.join(binDir, 'google-chrome');
+    const aliasBin = path.join(binDir, 'my-browser-alias');
+    fs.writeFileSync(realChrome, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.symlinkSync(realChrome, aliasBin);
+    assert.throws(
+      () => runSafeCli(aliasBin, ['--headless']),
+      /required keychain policy flags/i
+    );
+  }
+
+  // 4. Linear-time glob matcher prevents ReDoS and distinguishes dir/* vs dir/**
+  const start = Date.now();
+  const globRes = detectLayerViolations(
+    [
+      { from: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac', to: 'ui/sub/deep.js', weight: 1 },
+      { from: 'ui/shallow.js', to: 'db/store.js', weight: 1 },
+    ],
+    {
+      layers: [
+        { name: 'evil', paths: ['a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b'] },
+        { name: 'uiDirect', paths: ['ui/*'] },
+        { name: 'uiDeep', paths: ['ui/**'] },
+        { name: 'db', paths: ['db/**'] },
+      ],
+      forbidden: ['uiDirect->db', 'uiDeep->db'],
+    }
+  );
+  const elapsedMs = Date.now() - start;
+  assert.ok(elapsedMs < 200, `glob matching took ${elapsedMs}ms (ReDoS risk)`);
+  assert.ok(
+    globRes.violations.some((v) => v.from === 'ui/shallow.js' && v.fromLayer === 'uiDirect'),
+    'ui/* should match direct child ui/shallow.js'
+  );
+  assert.strictEqual(
+    globRes.violations.some((v) => v.from === 'ui/sub/deep.js' && v.fromLayer === 'uiDirect'),
+    false,
+    'ui/* must NOT match nested ui/sub/deep.js'
+  );
+
+  // 5. Case-insensitive & directory-prefix DAG collisions and directory-owned cross-slice coupling
+  const dagReport = analyzeSliceBoundaries(
+    [
+      { sliceId: 'P1', filesInScope: ['src/Feature/'], filesOutOfScope: ['src/feature/Sub.js'], dependsOn: [] },
+      { sliceId: 'P2', filesInScope: ['SRC/feature/api.js'], filesOutOfScope: ['src/other.js'], dependsOn: [] },
+    ],
+    [{ from: 'src/Feature/index.js', to: 'SRC/feature/api.js', weight: 1 }]
+  );
+  assert.strictEqual(dagReport.dagValid, false);
+  assert.ok(dagReport.fileCollisions.length >= 1, 'case-insensitive directory-prefix collision must be detected');
+  assert.ok(dagReport.scopeOverlaps.length >= 1, 'case-insensitive directory-prefix scope overlap must be detected');
+  assert.ok(
+    dagReport.crossSliceCouplings.some((c) => c.kind === 'parallel-import-coupling'),
+    'directory-owned slices must emit cross-slice coupling'
+  );
 });

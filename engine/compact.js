@@ -5,6 +5,7 @@
 
 const { spawnSync } = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 
 const {
@@ -67,6 +68,9 @@ const CHROME_BINARY_NAMES = new Set([
 ]);
 
 const DEFAULT_PRESERVE_KEYS = new Set(['fullReportPath']);
+const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CHROME_BASENAME_RE =
+  /^(?:google[- ]chrome|chromium|chrome|headless[-_]shell|chrome[-_]headless[-_]shell|chromium[-_]headless[-_]shell|msedge|microsoft[- ]edge|brave|brave[- ]browser)(?:[-_](?:stable|beta|dev|canary|nightly|unstable|browser))?$/;
 const META_KEYS = new Set([
   'ok',
   'error',
@@ -99,15 +103,13 @@ function censorSensitiveText(text, options = {}) {
   return stripInvisibleChars(raw);
 }
 
-function cloneAndNormalize(value, options = {}, seen = new WeakSet(), currentKey = null) {
+function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
   if (value === null || value === undefined) return value;
   const t = typeof value;
   if (t === 'boolean' || t === 'number') return Number.isFinite(value) || t === 'boolean' ? value : null;
   if (t === 'bigint') return value.toString();
   if (t === 'string') {
     if (options.censor === false) return value;
-    const preserve = options.preserveKeys instanceof Set ? options.preserveKeys : DEFAULT_PRESERVE_KEYS;
-    if (currentKey && preserve.has(currentKey)) return value;
     return censorSensitiveText(value, options);
   }
   if (t !== 'object') return undefined;
@@ -122,7 +124,7 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet(), currentKey
     if (Array.isArray(value)) {
       const out = [];
       for (let i = 0; i < value.length; i += 1) {
-        const item = cloneAndNormalize(value[i], options, seen, null);
+        const item = cloneAndNormalize(value[i], options, seen);
         out.push(item === undefined ? null : item);
       }
       return out;
@@ -131,7 +133,7 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet(), currentKey
     if (value instanceof Set) {
       const out = [];
       for (const item of value) {
-        const norm = cloneAndNormalize(item, options, seen, null);
+        const norm = cloneAndNormalize(item, options, seen);
         out.push(norm === undefined ? null : norm);
       }
       return out;
@@ -140,23 +142,44 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet(), currentKey
     if (value instanceof Map) {
       const entries = [];
       for (const [k, v] of value.entries()) {
-        const keyStr = String(k);
-        const norm = cloneAndNormalize(v, options, seen, keyStr);
+        const rawKey = String(k);
+        const keyStr = options.censor === false ? rawKey : censorSensitiveText(rawKey, options);
+        if (DANGEROUS_OBJECT_KEYS.has(keyStr)) continue;
+        const norm = cloneAndNormalize(v, options, seen);
         if (norm !== undefined) entries.push([keyStr, norm]);
       }
       entries.sort((a, b) => compareCodeUnits(a[0], b[0]));
       const out = {};
-      for (const [k, v] of entries) out[k] = v;
+      for (const [k, v] of entries) {
+        Object.defineProperty(out, k, {
+          value: v,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       return out;
     }
 
-    const keys = Object.keys(value).sort(compareCodeUnits);
-    const out = {};
-    for (const k of keys) {
-      const norm = cloneAndNormalize(value[k], options, seen, k);
+    const mappedEntries = [];
+    for (const rawKey of Object.keys(value)) {
+      if (DANGEROUS_OBJECT_KEYS.has(rawKey)) continue;
+      const safeKey = options.censor === false ? rawKey : censorSensitiveText(rawKey, options);
+      if (DANGEROUS_OBJECT_KEYS.has(safeKey)) continue;
+      const norm = cloneAndNormalize(value[rawKey], options, seen);
       if (norm !== undefined) {
-        out[k] = norm;
+        mappedEntries.push([safeKey, norm]);
       }
+    }
+    mappedEntries.sort((a, b) => compareCodeUnits(a[0], b[0]));
+    const out = {};
+    for (const [k, v] of mappedEntries) {
+      Object.defineProperty(out, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   } finally {
@@ -216,6 +239,9 @@ function writeOverflowArtifact(outPath, rawPayload, rootDir = process.cwd(), opt
 
   const rel = path.relative(resolvedRoot, resolvedOut);
   const isInsideRoot = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  if (!isInsideRoot && options.allowOutsideRoot !== true) {
+    throw new Error(`Refusing overflow path escaping root: ${outPath}`);
+  }
   const stopDir = isInsideRoot ? resolvedRoot : null;
 
   assertNoAncestorSymlinks(resolvedOut, 'overflow artifact', stopDir);
@@ -224,11 +250,14 @@ function writeOverflowArtifact(outPath, rawPayload, rootDir = process.cwd(), opt
     throw new Error(`Refusing directory as overflow artifact: ${resolvedOut}`);
   }
 
+  const shouldCensor = options.censor !== false;
   let serialized;
-  if (Buffer.isBuffer(rawPayload) || typeof rawPayload === 'string') {
+  if (Buffer.isBuffer(rawPayload)) {
     serialized = rawPayload;
+  } else if (typeof rawPayload === 'string') {
+    serialized = shouldCensor ? censorSensitiveText(rawPayload, options) : rawPayload;
   } else {
-    const normalized = stableSortKeys(rawPayload);
+    const normalized = shouldCensor ? censorValue(rawPayload, options) : stableSortKeys(rawPayload);
     serialized = JSON.stringify(normalized === undefined ? null : normalized, null, 2) + '\n';
   }
 
@@ -372,6 +401,16 @@ function buildFinalPayload(candidate, state, isPretty) {
   return JSON.stringify(sorted === undefined ? null : sorted, null, isPretty ? 2 : 0);
 }
 
+function isPathUnderAtomicKey(entryPath, atomicKeys) {
+  if (!atomicKeys || atomicKeys.size === 0 || !entryPath) return false;
+  for (const key of atomicKeys) {
+    if (entryPath === key || entryPath.startsWith(`${key}.`) || entryPath.startsWith(`${key}[`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function compactPayload(payload, options = {}) {
   let maxBytes = MAX_OUTPUT_BYTES;
   if (options.maxBytes !== undefined) {
@@ -388,11 +427,14 @@ function compactPayload(payload, options = {}) {
 
   const budget = options.trailingNewline === true ? maxBytes - 1 : maxBytes;
   const preserveKeys = options.preserveKeys instanceof Set ? options.preserveKeys : DEFAULT_PRESERVE_KEYS;
+  const atomicKeys = options.atomicKeys instanceof Set
+    ? options.atomicKeys
+    : (Array.isArray(options.atomicKeys) ? new Set(options.atomicKeys.map(String)) : new Set());
+  const protectedStringKeys = new Set([...preserveKeys, ...atomicKeys]);
   const rootDir = options.rootDir || process.cwd();
 
   let working = cloneAndNormalize(payload, {
     censor: options.censor !== false,
-    preserveKeys,
   });
 
   const state = {
@@ -413,7 +455,7 @@ function compactPayload(payload, options = {}) {
     ensureOverflowWritten();
   }
 
-  // Stage A: apply explicit top / topK array cap
+  // Stage A: apply explicit top / topK array cap (skipping atomicKeys subtrees)
   const rawTop = options.top !== undefined ? options.top : options.topK;
   if (rawTop !== undefined && rawTop !== null) {
     if (
@@ -424,7 +466,13 @@ function compactPayload(payload, options = {}) {
     ) {
       throw new Error(`Invalid top/topK option: ${rawTop}`);
     }
-    capArraysToTop(working, rawTop, state);
+    if (isPlainObject(working) && atomicKeys.size > 0) {
+      for (const k of Object.keys(working)) {
+        if (!atomicKeys.has(k)) capArraysToTop(working[k], rawTop, state);
+      }
+    } else {
+      capArraysToTop(working, rawTop, state);
+    }
     if (state.truncated) ensureOverflowWritten();
   }
 
@@ -437,13 +485,16 @@ function compactPayload(payload, options = {}) {
     json = buildFinalPayload(working, state, false);
   }
 
-  // Stage C: progressively shrink largest arrays until within budget
+  // Stage C: progressively shrink largest non-atomic arrays until within budget
   while (Buffer.byteLength(json, 'utf8') > budget) {
     const arrays = [];
     collectNonEmptyArrays(working, '', arrays);
-    if (arrays.length === 0) break;
-    arrays.sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.path, b.path));
-    const target = arrays[0].arr;
+    const nonAtomic = atomicKeys.size > 0
+      ? arrays.filter((a) => !isPathUnderAtomicKey(a.path, atomicKeys))
+      : arrays;
+    if (nonAtomic.length === 0) break;
+    nonAtomic.sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.path, b.path));
+    const target = nonAtomic[0].arr;
     const nextLen = target.length > 2 ? Math.floor(target.length / 2) : target.length - 1;
     state.omitted += target.length - nextLen;
     target.length = nextLen;
@@ -452,9 +503,9 @@ function compactPayload(payload, options = {}) {
     json = buildFinalPayload(working, state, false);
   }
 
-  // Stage D: progressively clamp long string fields if still over budget
+  // Stage D: progressively clamp long string fields if still over budget (protecting atomicKeys)
   if (Buffer.byteLength(json, 'utf8') > budget) {
-    let maxLen = getMaxLongStringLength(working, preserveKeys);
+    let maxLen = getMaxLongStringLength(working, protectedStringKeys);
     while (Buffer.byteLength(json, 'utf8') > budget && maxLen > 32) {
       maxLen = Math.max(32, Math.floor(maxLen / 2));
       if (typeof working === 'string') {
@@ -464,32 +515,50 @@ function compactPayload(payload, options = {}) {
           state.truncated = true;
         }
       } else {
-        clampLongStrings(working, maxLen, preserveKeys, state);
+        clampLongStrings(working, maxLen, protectedStringKeys, state);
       }
       if (state.truncated) ensureOverflowWritten();
       json = buildFinalPayload(working, state, false);
-      const nextMax = getMaxLongStringLength(working, preserveKeys);
+      const nextMax = getMaxLongStringLength(working, protectedStringKeys);
       if (nextMax <= 35) break;
     }
   }
 
-  // Stage E: prune top-level keys (largest non-meta first) and fallback to minimal envelope
+  // Stage E: prune top-level keys (largest non-meta, non-atomic first; then atomic wholesale; then meta)
   if (Buffer.byteLength(json, 'utf8') > budget && isPlainObject(working)) {
-    const nonMetaKeys = Object.keys(working)
-      .filter((k) => !META_KEYS.has(k))
+    const nonMetaNonAtomic = Object.keys(working)
+      .filter((k) => !META_KEYS.has(k) && !atomicKeys.has(k))
       .map((k) => ({
         key: k,
         bytes: Buffer.byteLength(JSON.stringify(working[k]), 'utf8'),
       }))
       .sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.key, b.key));
 
-    for (const item of nonMetaKeys) {
+    for (const item of nonMetaNonAtomic) {
       if (Buffer.byteLength(json, 'utf8') <= budget) break;
       delete working[item.key];
       state.omitted += 1;
       state.truncated = true;
       ensureOverflowWritten();
       json = buildFinalPayload(working, state, false);
+    }
+
+    if (Buffer.byteLength(json, 'utf8') > budget && atomicKeys.size > 0) {
+      const atomicCandidates = Object.keys(working)
+        .filter((k) => atomicKeys.has(k))
+        .map((k) => ({
+          key: k,
+          bytes: Buffer.byteLength(JSON.stringify(working[k]), 'utf8'),
+        }))
+        .sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.key, b.key));
+      for (const item of atomicCandidates) {
+        if (Buffer.byteLength(json, 'utf8') <= budget) break;
+        delete working[item.key];
+        state.omitted += 1;
+        state.truncated = true;
+        ensureOverflowWritten();
+        json = buildFinalPayload(working, state, false);
+      }
     }
 
     if (Buffer.byteLength(json, 'utf8') > budget) {
@@ -577,7 +646,7 @@ function isChromeBinary(bin) {
   if (!raw) return false;
   const normalized = raw.replace(/\\/g, '/').toLowerCase();
   const base = path.posix.basename(normalized).replace(/\.(?:exe|cmd|bat)$/i, '');
-  if (CHROME_BINARY_NAMES.has(base)) return true;
+  if (CHROME_BINARY_NAMES.has(base) || CHROME_BASENAME_RE.test(base)) return true;
   if (
     normalized.includes('.app/contents/macos/') &&
     (base.includes('google chrome') ||
@@ -610,11 +679,39 @@ function assertSafeChromeLaunch(bin, args = []) {
   if (!isChromeBinary(bin) && !hasCdpLaunchFlag(args)) {
     return;
   }
-  const argSet = new Set(Array.isArray(args) ? args.map((a) => String(a)) : []);
-  const missing = REQUIRED_CHROME_FLAGS.filter((flag) => !argSet.has(flag));
-  if (missing.length > 0) {
+  const argList = Array.isArray(args) ? args.map((a) => String(a)) : [];
+  if (!argList.includes('--use-mock-keychain')) {
     throw new Error(
-      `Refusing Chrome/CDP launch without required keychain policy flags: ${missing.join(', ')}`
+      'Refusing Chrome/CDP launch without required keychain policy flags: --use-mock-keychain'
+    );
+  }
+  let sawBasicStore = false;
+  for (let i = 0; i < argList.length; i += 1) {
+    const arg = argList[i];
+    if (arg === '--password-store') {
+      const nextVal = i + 1 < argList.length ? argList[i + 1] : '';
+      if (nextVal !== 'basic') {
+        throw new Error(
+          `Refusing Chrome/CDP launch with non-basic --password-store="${nextVal}" (must be basic)`
+        );
+      }
+      sawBasicStore = true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--password-store=')) {
+      const val = arg.slice('--password-store='.length);
+      if (val !== 'basic') {
+        throw new Error(
+          `Refusing Chrome/CDP launch with non-basic --password-store=${val} (must be basic)`
+        );
+      }
+      sawBasicStore = true;
+    }
+  }
+  if (!sawBasicStore) {
+    throw new Error(
+      'Refusing Chrome/CDP launch without required keychain policy flags: --password-store=basic'
     );
   }
 }
@@ -662,6 +759,15 @@ function runSafeCli(bin, args = [], options = {}) {
     resolvedBin = found;
   } else if (process.platform === 'win32' && /\.ps1$/i.test(resolvedBin)) {
     throw new Error('Refusing .ps1 direct execution without safe pwsh launcher');
+  }
+
+  try {
+    const realBin = fs.realpathSync(resolvedBin);
+    assertSafeChromeLaunch(realBin, cleanArgs);
+  } catch (err) {
+    if (err && /Chrome\/CDP launch/i.test(err.message)) {
+      throw err;
+    }
   }
 
   const rawTimeout = options.timeoutMs !== undefined ? options.timeoutMs : DEFAULT_TIMEOUT_MS;

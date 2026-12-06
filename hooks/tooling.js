@@ -231,16 +231,29 @@ function persistStandaloneToolingConfig(tooling, options = {}) {
   };
 }
 
+function getEnvCaseInsensitive(env, key) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined) {
+    return env[key];
+  }
+  const upper = key.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === upper && v !== undefined) return v;
+  }
+  return undefined;
+}
+
 function findExecutableOnPath(binaryName, env = process.env) {
   const safeEnv = env || process.env;
-  const rawPath = String(safeEnv.PATH || '');
+  const rawPath = String(getEnvCaseInsensitive(safeEnv, 'PATH') || '');
   if (!rawPath) return null;
   const isWin = process.platform === 'win32';
   const sep = isWin ? ';' : ':';
   const dirs = rawPath.split(sep).filter(Boolean);
+  const rawPathext = isWin ? getEnvCaseInsensitive(safeEnv, 'PATHEXT') : null;
   const exts = isWin
-    ? (safeEnv.PATHEXT
-        ? String(safeEnv.PATHEXT)
+    ? (rawPathext
+        ? String(rawPathext)
             .split(';')
             .map((e) => e.trim())
             .filter((e) => e && SAFE_WIN_EXE_EXTS.has(e.toLowerCase()))
