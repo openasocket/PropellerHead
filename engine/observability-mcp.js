@@ -69,16 +69,27 @@ const CONFUSABLE_BRACKET_MAP = Object.freeze({
   '\uFF3B': '[',
   '\uFF3D': ']',
 });
+const CONFUSABLE_SLASH_RE = /[\u2215\u2044\u29F8\uFF0F]/g;
+const CONFUSABLE_HYPHEN_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
+const CONFUSABLE_UNDERSCORE_RE = /\uFF3F/g;
+const FULLWIDTH_ASCII_RE = /[\uFF01-\uFF5E]/g;
 
+const WIRE_PERSONA_PREFIXES =
+  'CREW|HEADHONCHO|RAINMAKER|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|STORYTELLER|CLOUTCHASER|USERCHAMP|REDLINE|MEASUREUP|DEALMAKER|HYPEBEAST|GATEKEEPER|BEANCOUNTER|TINFOILHAT|GASLIGHTER|NITPICKER|SHIPWRECKER';
 const UNTRUSTED_FENCE_PREFIX_RE =
   /<\s*\/?\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>?/gi;
-const WIRE_TAG_CLOSED_RE =
-  /\[(CREW|PROPELLERHEAD|NECKBEARD|EDGELORD|RAINMAKER|HEADHONCHO|HYPEBEAST|GATEKEEPER|DEALMAKER|BEANCOUNTER|TINFOILHAT|GASLIGHTER|NITPICKER|SHIPWRECKER)-([A-Z0-9_-]+[^\]]*)\]/gi;
-const WIRE_TAG_UNCLOSED_RE =
-  /\[(CREW|PROPELLERHEAD|NECKBEARD|EDGELORD|RAINMAKER|HEADHONCHO|HYPEBEAST|GATEKEEPER|DEALMAKER|BEANCOUNTER|TINFOILHAT|GASLIGHTER|NITPICKER|SHIPWRECKER)-([A-Z0-9_-]+[^\n\]]*)/gi;
+const WIRE_TAG_CLOSED_RE = new RegExp(
+  `\\[(${WIRE_PERSONA_PREFIXES})-([A-Z0-9_-][^\\r\\n\\]]*)\\]`,
+  'gi'
+);
+const WIRE_TAG_UNCLOSED_RE = new RegExp(
+  `\\[(${WIRE_PERSONA_PREFIXES})-([A-Z0-9_-][^\\r\\n\\]]*)`,
+  'gi'
+);
 
 const PROVIDER_SECRET_PATTERNS = Object.freeze([
-  ['private key block', /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g],
+  ['private key block', /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,16384}?-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----/g],
+  ['private key header', /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----/g],
   ['Sentry token', /\bsntr(?:ys|yu|yc)_[A-Za-z0-9_=-]{16,}\b/g],
   ['Grafana/Loki token', /\b(?:glsa|glc)_[A-Za-z0-9_=-]{16,}\b/g],
   ['Grafana legacy API key', /\beyJrIjoi[A-Za-z0-9+/=_-]{16,}\b/g],
@@ -94,22 +105,22 @@ const PROVIDER_SECRET_PATTERNS = Object.freeze([
 ]);
 
 const AUTH_HEADER_LITERAL_RE =
-  /\b(Authorization|X-Api-Key|Api-Key|X-Auth-Token|X-Sentry-Auth|Cookie)\b\s*[:=]\s*([^\r\n;]+)/gi;
+  /\b(Authorization|X-Api-Key|Api-Key|X-Auth-Token|X-Sentry-Auth|Cookie)\b\s*[:=]\s*((?:\$\{[^}\r\n]+\}|[^\r\n;"'}])+)/gi;
 const BEARER_OR_BASIC_LITERAL_RE =
-  /\b(Bearer|Basic|Token)\s+(?!\$\{[A-Z][A-Z0-9_]{1,63}\})([A-Za-z0-9._~+/=-]{8,})/gi;
-const URL_USERINFO_RE = /(https?:\/\/)([^:@/\s${}]+):([^@/\s${}]+)@/gi;
+  /\b(Bearer|Basic|Token)\s+((?:\$\{[^}\s]+\}|[^\s"'`,;\[\]{}]+)+)/gi;
+const URL_USERINFO_RE = /(https?:\/\/)([^@/\s]+)@/gi;
 const URL_QUERY_SECRET_RE =
-  /([?&](?:token|api_key|apikey|access_token|auth_token|secret|password|passwd|auth)=)([^&\s${}#]+)/gi;
+  /([?&](?:token|api_key|apikey|access_token|auth_token|secret|password|passwd|auth)=)([^&\s#"'`]+)/gi;
 const GENERIC_ASSIGN_SECRET_RE =
   /\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?secret)\b(\s*[:=]\s*)(["'`]?)([^"'`\s,;}\]]{8,})\3/gi;
 const LOCAL_HOME_PATH_RE =
   /(?:(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|root)\/[^\s"'<>]+|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+)/g;
 
 const SECRET_FIELD_KEY_RE =
-  /^(?:token|api[_-]?key|auth[_-]?token|secret|password|passwd|private[_-]?key|access[_-]?token|bearer|credentials|cookie|dsn|client[_-]?secret|signing[_-]?secret|sentry[_-]?auth[_-]?token|loki[_-]?token)$/i;
+  /^(?!auth[_-]?policy$)(?:.*(?:token|secret|passwd|password|apikey|api[_-]?key|bearer|credentials?|cookie|dsn|private[_-]?key)|auth|auth[_-]?(?:key|header|val|value))$/i;
 const SECRET_ENV_KEY_RE = /(?:TOKEN|SECRET|KEY|PASS|AUTH|COOKIE|CREDENTIAL|HEADER|DSN)/i;
 const SECRET_HEADER_KEY_RE =
-  /^(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-sentry-auth|cookie|set-cookie)$/i;
+  /(?:auth|token|secret|key|pass|cookie|credential|dsn)/i;
 const SECRET_CLI_FLAG_RE =
   /^--?(?:token|t|api-key|apikey|auth|auth-token|password|passwd|dsn|cookie|header|H)$/i;
 const SECRET_CLI_FLAG_PREFIX_RE =
@@ -180,6 +191,25 @@ const MUTATING_TOOL_VERBS = new Set([
   'untag',
   'link',
   'unlink',
+  'overwrite',
+  'alter',
+  'wipe',
+  'disable',
+  'enable',
+  'restart',
+  'reboot',
+  'stop',
+  'start',
+  'kill',
+  'inject',
+  'save',
+  'add',
+  'clear',
+  'flush',
+  'deploy',
+  'cancel',
+  'rollback',
+  'remediate',
 ]);
 
 const READONLY_TOOL_VERBS = new Set([
@@ -225,6 +255,40 @@ const MUTATING_SCOPE_TOKENS = new Set([
   'billing',
   'members',
   'keys',
+  'destroy',
+  'purge',
+  'modify',
+  'revoke',
+  'grant',
+  'rotate',
+  'readwrite',
+  'all',
+  'full',
+  'overwrite',
+  'alter',
+  'disable',
+  'enable',
+  'deploy',
+  'alert',
+  'notify',
+  'resolve',
+  'silence',
+]);
+
+const ASCII_IDENTIFIER_RE = /^[A-Za-z0-9._:/-]+$/;
+const NON_READONLY_VIOLATION_CODES = new Set([
+  'NON_READONLY_MODE',
+  'WILDCARD_TOOL_FORBIDDEN',
+  'MUTATING_TOOL_DENIED',
+  'NON_READONLY_TOOL_DENIED',
+  'MISSING_TOOL_ALLOWLIST',
+  'INVALID_TOOL_ALLOWLIST',
+  'INVALID_TOOL_NAME',
+  'MUTATING_SCOPE_DENIED',
+  'INVALID_SCOPE_LIST',
+  'INVALID_SCOPE',
+  'MUTATING_METHOD_DENIED',
+  'INVALID_HTTP_METHODS',
 ]);
 
 const ALLOWED_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -381,6 +445,7 @@ function isPlainObject(val) {
 
 function tokenizeIdentifier(name) {
   return String(name || '')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -391,25 +456,22 @@ function isEnvVarPlaceholderOnly(rawVal) {
   if (typeof rawVal !== 'string') return false;
   const trimmed = rawVal.trim();
   if (!trimmed) return false;
-  // Reject shell default fallbacks such as ${TOKEN:-literal_secret}
-  if (/\$\{[^}]*[:=][^}]*\}/.test(trimmed)) return false;
+  // Reject any ${...} span that is not a strict ${UPPER_ENV_VAR} token (blocks ${TOKEN:-x}, ${TOKEN-x}, etc.)
+  const allBraces = trimmed.match(/\$\{[^}]*\}/g) || [];
+  if (allBraces.some((span) => !ENV_PLACEHOLDER_TOKEN_RE.test(span))) {
+    return false;
+  }
 
   const withoutScheme = trimmed.replace(/^(?:Bearer|Basic|Token|ApiKey|DSN)\s+/i, '').trim();
   if (ENV_PLACEHOLDER_TOKEN_RE.test(withoutScheme)) return true;
 
   // Allow compound strings composed strictly of ${ENV_VAR} references and safe separators
+  ENV_PLACEHOLDER_SPAN_RE.lastIndex = 0;
   const hasPlaceholder = ENV_PLACEHOLDER_SPAN_RE.test(withoutScheme);
   ENV_PLACEHOLDER_SPAN_RE.lastIndex = 0;
   if (!hasPlaceholder) return false;
   const residual = withoutScheme.replace(ENV_PLACEHOLDER_SPAN_RE, '').replace(/[:/@.,_-]/g, '');
   return residual.length === 0;
-}
-
-function isEnvReferenceString(val) {
-  if (typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  if (!trimmed || /\$\{[^}]*[:=][^}]*\}/.test(trimmed)) return false;
-  return /\$\{[A-Z][A-Z0-9_]{1,63}\}/.test(trimmed);
 }
 
 function detectEmbeddedSecretReason(strVal) {
@@ -431,24 +493,68 @@ function detectEmbeddedSecretReason(strVal) {
         return `detected ${label} (${v.view})`;
       }
     }
+    AUTH_HEADER_LITERAL_RE.lastIndex = 0;
+    let hdrMatch;
+    while ((hdrMatch = AUTH_HEADER_LITERAL_RE.exec(v.text)) !== null) {
+      const val = hdrMatch[2].trim();
+      if (!isEnvVarPlaceholderOnly(val) && !/^\[redacted-secret\]$/i.test(val)) {
+        AUTH_HEADER_LITERAL_RE.lastIndex = 0;
+        return `detected literal ${hdrMatch[1]} header credential (${v.view})`;
+      }
+    }
+    AUTH_HEADER_LITERAL_RE.lastIndex = 0;
+
     BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
-    const authMatch = BEARER_OR_BASIC_LITERAL_RE.exec(v.text);
+    let authMatch;
+    while ((authMatch = BEARER_OR_BASIC_LITERAL_RE.exec(v.text)) !== null) {
+      if (authMatch[2].length >= 8 && !isEnvVarPlaceholderOnly(authMatch[2]) && !/^\[redacted-secret\]$/i.test(authMatch[2])) {
+        BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
+        return `detected literal ${authMatch[1]} credential (${v.view})`;
+      }
+    }
     BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
-    if (authMatch && !isEnvVarPlaceholderOnly(authMatch[0])) {
-      return `detected literal ${authMatch[1]} credential (${v.view})`;
+
+    URL_USERINFO_RE.lastIndex = 0;
+    let userInfoMatch;
+    while ((userInfoMatch = URL_USERINFO_RE.exec(v.text)) !== null) {
+      const userinfo = userInfoMatch[2];
+      if (/^\[redacted-secret\]$/i.test(userinfo)) continue;
+      const colonIdx = userinfo.indexOf(':');
+      if (colonIdx !== -1) {
+        const userPart = userinfo.slice(0, colonIdx);
+        const passPart = userinfo.slice(colonIdx + 1);
+        if ((userPart && !isEnvVarPlaceholderOnly(userPart)) || (passPart && !isEnvVarPlaceholderOnly(passPart))) {
+          URL_USERINFO_RE.lastIndex = 0;
+          return `detected embedded URL credentials (${v.view})`;
+        }
+      }
     }
     URL_USERINFO_RE.lastIndex = 0;
-    const userInfoMatch = URL_USERINFO_RE.exec(v.text);
-    URL_USERINFO_RE.lastIndex = 0;
-    if (userInfoMatch) {
-      return `detected embedded URL credentials (${v.view})`;
+
+    URL_QUERY_SECRET_RE.lastIndex = 0;
+    let queryMatch;
+    while ((queryMatch = URL_QUERY_SECRET_RE.exec(v.text)) !== null) {
+      const qVal = queryMatch[2];
+      if (!isEnvVarPlaceholderOnly(qVal) && !/^\[redacted-secret\]$/i.test(qVal)) {
+        URL_QUERY_SECRET_RE.lastIndex = 0;
+        return `detected embedded URL query credential (${v.view})`;
+      }
     }
     URL_QUERY_SECRET_RE.lastIndex = 0;
-    const queryMatch = URL_QUERY_SECRET_RE.exec(v.text);
-    URL_QUERY_SECRET_RE.lastIndex = 0;
-    if (queryMatch) {
-      return `detected embedded URL query credential (${v.view})`;
+
+    GENERIC_ASSIGN_SECRET_RE.lastIndex = 0;
+    let assignMatch;
+    while ((assignMatch = GENERIC_ASSIGN_SECRET_RE.exec(v.text)) !== null) {
+      const val = assignMatch[4];
+      if (
+        !isEnvVarPlaceholderOnly(val) &&
+        !/^(?:example|dummy|placeholder|redacted(?:-secret)?|\[redacted-secret\]|xxxx|\*\*\*\*|fake)$/i.test(val)
+      ) {
+        GENERIC_ASSIGN_SECRET_RE.lastIndex = 0;
+        return `detected literal ${assignMatch[1]} assignment (${v.view})`;
+      }
     }
+    GENERIC_ASSIGN_SECRET_RE.lastIndex = 0;
   }
   return null;
 }
@@ -494,12 +600,14 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
     : null;
   const recipeAllowlist = recipe ? new Set(recipe.readOnlyToolsAllowlist.map((t) => t.toLowerCase())) : null;
 
-  if (options.enclave === true || config.enclave === true) {
+  if (Boolean(options.enclave) || config.enclave === true) {
     pushViolation(
       'ENCLAVE_BLOCKED',
       'enclave',
       'External observability MCP connectors are strictly blocked when --enclave offline mode is active'
     );
+  } else if (config.enclave !== undefined && typeof config.enclave !== 'boolean') {
+    pushViolation('INVALID_ENCLAVE_FLAG', 'enclave', 'enclave must be a boolean');
   }
   if (config.enclaveAllowed !== undefined && config.enclaveAllowed !== false) {
     pushViolation(
@@ -559,13 +667,43 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
     }
   }
 
+  const validateHeaderArgument = (rawHdr, fieldPath) => {
+    const colonIdx = rawHdr.indexOf(':');
+    const hdrName = colonIdx >= 0 ? rawHdr.slice(0, colonIdx).trim() : '';
+    const hdrVal = colonIdx >= 0 ? rawHdr.slice(colonIdx + 1).trim() : rawHdr.trim();
+    if ((!hdrName && !isEnvVarPlaceholderOnly(hdrVal)) || (SECRET_HEADER_KEY_RE.test(hdrName) && !isEnvVarPlaceholderOnly(hdrVal))) {
+      pushViolation(
+        'INV16_EMBEDDED_SECRET',
+        fieldPath,
+        'CLI header credential must use ${ENV_VAR} placeholder, never a literal'
+      );
+    }
+  };
+
   // Recursive inspection for prototype pollution, secrets, headers, env maps, args, and local paths
   const inspectNode = (node, nodePath, depth, context = {}) => {
     if (depth > MAX_JSON_DEPTH) {
       pushViolation('CONFIG_DEPTH_EXCEEDED', nodePath, `Config nesting exceeds depth ${MAX_JSON_DEPTH}`);
       return;
     }
-    if (node === null || node === undefined) return;
+    if (node === null || node === undefined) {
+      if (context.requireEnvPlaceholder || context.isHeaderAuth) {
+        pushViolation(
+          'INV16_EMBEDDED_SECRET',
+          nodePath,
+          'Sensitive credential field must reference an env var placeholder like ${ENV_VAR}'
+        );
+      }
+      return;
+    }
+    if (typeof node !== 'string' && (context.requireEnvPlaceholder || context.isHeaderAuth)) {
+      pushViolation(
+        'INV16_EMBEDDED_SECRET',
+        nodePath,
+        'Sensitive credential field must be a string referencing ${ENV_VAR}, never a non-string literal or wrapper'
+      );
+      if (typeof node !== 'object') return;
+    }
     if (typeof node === 'string') {
       const secretReason = detectEmbeddedSecretReason(node);
       if (secretReason) {
@@ -603,29 +741,39 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
           const prefixMatch = SECRET_CLI_FLAG_PREFIX_RE.exec(item);
           if (prefixMatch) {
             const val = prefixMatch[1];
-            if (!isEnvReferenceString(val)) {
+            if (/^--?header=/i.test(item)) {
+              validateHeaderArgument(val, `${nodePath}[${i}]`);
+            } else if (!isEnvVarPlaceholderOnly(val)) {
               pushViolation(
                 'INV16_EMBEDDED_SECRET',
                 `${nodePath}[${i}]`,
-                'CLI credential/header argument must use ${ENV_VAR} placeholder, never a literal'
+                'CLI credential argument must use ${ENV_VAR} placeholder, never a literal'
               );
             }
+          } else if (/^-t(.+)$/.test(item)) {
+            const val = item.slice(2);
+            if (!isEnvVarPlaceholderOnly(val)) {
+              pushViolation(
+                'INV16_EMBEDDED_SECRET',
+                `${nodePath}[${i}]`,
+                'CLI -t credential argument must use ${ENV_VAR} placeholder, never a literal'
+              );
+            }
+          } else if (/^-H(.+)$/.test(item)) {
+            validateHeaderArgument(item.slice(2), `${nodePath}[${i}]`);
           }
-          if (SECRET_CLI_FLAG_RE.test(item) && i + 1 < node.length && typeof node[i + 1] === 'string') {
+          if (SECRET_CLI_FLAG_RE.test(item) && i + 1 < node.length) {
             const nextVal = node[i + 1];
             const isHeaderFlag = /^--?header$|^-H$/i.test(item);
-            if (isHeaderFlag) {
-              const colonIdx = nextVal.indexOf(':');
-              const hdrName = colonIdx >= 0 ? nextVal.slice(0, colonIdx).trim() : '';
-              const hdrVal = colonIdx >= 0 ? nextVal.slice(colonIdx + 1).trim() : nextVal;
-              if (SECRET_HEADER_KEY_RE.test(hdrName) && !isEnvVarPlaceholderOnly(hdrVal)) {
-                pushViolation(
-                  'INV16_EMBEDDED_SECRET',
-                  `${nodePath}[${i + 1}]`,
-                  'CLI header credential must use ${ENV_VAR} placeholder, never a literal'
-                );
-              }
-            } else if (!isEnvReferenceString(nextVal)) {
+            if (typeof nextVal !== 'string') {
+              pushViolation(
+                'INV16_EMBEDDED_SECRET',
+                `${nodePath}[${i + 1}]`,
+                'CLI credential argument must be a string referencing ${ENV_VAR}'
+              );
+            } else if (isHeaderFlag) {
+              validateHeaderArgument(nextVal, `${nodePath}[${i + 1}]`);
+            } else if (!isEnvVarPlaceholderOnly(nextVal)) {
               pushViolation(
                 'INV16_EMBEDDED_SECRET',
                 `${nodePath}[${i + 1}]`,
@@ -742,6 +890,14 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
         );
         continue;
       }
+      if (!ASCII_IDENTIFIER_RE.test(toolName)) {
+        pushViolation(
+          'INVALID_TOOL_NAME',
+          `${fieldName}[${i}]`,
+          `Tool name "${toolName}" contains disallowed non-ASCII or control characters`
+        );
+        continue;
+      }
       const tokens = tokenizeIdentifier(toolName);
       const mutatingHit = tokens.find((tok) => MUTATING_TOOL_VERBS.has(tok));
       if (mutatingHit) {
@@ -752,25 +908,31 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
         );
         continue;
       }
-      const inRecipeAllowlist = recipeAllowlist && recipeAllowlist.has(lowerTool);
-      const hasReadVerb = tokens.some((tok) => READONLY_TOOL_VERBS.has(tok));
-      if (!inRecipeAllowlist && !hasReadVerb) {
+      if (recipeAllowlist) {
+        if (!recipeAllowlist.has(lowerTool)) {
+          pushViolation(
+            'NON_READONLY_TOOL_DENIED',
+            `${fieldName}[${i}]`,
+            `Tool "${toolName}" is not in the "${connectorId}" read-only recipe allowlist`
+          );
+        }
+      } else if (!tokens.length || !READONLY_TOOL_VERBS.has(tokens[0])) {
         pushViolation(
           'NON_READONLY_TOOL_DENIED',
           `${fieldName}[${i}]`,
-          `Tool "${toolName}" is not in the read-only allowlist and lacks an explicit read-only verb`
+          `Tool "${toolName}" must begin with an explicit read-only verb`
         );
       }
     }
   }
 
-  if (!sawAnyToolArray && !recipe) {
+  if (!sawAnyToolArray && !recipe && !options.skipMissingToolAllowlist) {
     pushViolation(
       'MISSING_TOOL_ALLOWLIST',
       'readOnlyToolsAllowlist',
       'Custom connector config must declare a non-empty readOnlyToolsAllowlist'
     );
-  } else if (sawAnyToolArray && checkedToolsCount === 0 && !recipe) {
+  } else if (sawAnyToolArray && checkedToolsCount === 0) {
     pushViolation(
       'MISSING_TOOL_ALLOWLIST',
       'readOnlyToolsAllowlist',
@@ -796,6 +958,14 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
       const scope = rawScope.trim();
       if (scope.includes('*')) {
         pushViolation('MUTATING_SCOPE_DENIED', `${scopeField}[${i}]`, `Wildcard scope "${scope}" is denied`);
+        continue;
+      }
+      if (!ASCII_IDENTIFIER_RE.test(scope)) {
+        pushViolation(
+          'INVALID_SCOPE',
+          `${scopeField}[${i}]`,
+          `Scope "${scope}" contains disallowed non-ASCII or control characters`
+        );
         continue;
       }
       const tokens = tokenizeIdentifier(scope);
@@ -856,7 +1026,7 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
 }
 
 function validateConnectorConfig(recipeOrConfig, options = {}) {
-  const enclave = Boolean(options.enclave || (isPlainObject(recipeOrConfig) && recipeOrConfig.enclave === true));
+  const enclave = Boolean(options.enclave) || (isPlainObject(recipeOrConfig) && Boolean(recipeOrConfig.enclave));
 
   if (typeof recipeOrConfig === 'string') {
     const id = recipeOrConfig.trim().toLowerCase();
@@ -914,14 +1084,37 @@ function validateConnectorConfig(recipeOrConfig, options = {}) {
     const allViolations = [];
     let checkedToolsCount = 0;
     let checkedScopesCount = 0;
-    const serverNames = Object.keys(recipeOrConfig.mcpServers);
-    if (options.enclave === true || recipeOrConfig.enclave === true) {
-      allViolations.push({
-        code: 'ENCLAVE_BLOCKED',
-        field: 'enclave',
-        message: 'External observability MCP connectors are strictly blocked when --enclave offline mode is active',
-      });
+    const rootClone = {};
+    for (const rootKey of Object.keys(recipeOrConfig)) {
+      if (DANGEROUS_KEYS.has(rootKey)) {
+        allViolations.push({
+          code: 'PROTOTYPE_POLLUTION_REJECTED',
+          field: rootKey,
+          message: `Dangerous key "${rootKey}" is forbidden`,
+        });
+        continue;
+      }
+      if (rootKey !== 'mcpServers') {
+        Object.defineProperty(rootClone, rootKey, {
+          value: recipeOrConfig[rootKey],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
     }
+    if (Object.keys(rootClone).length > 0 || options.enclave) {
+      const rootCheck = validateSingleConnector(
+        rootClone,
+        { ...options, skipMissingToolAllowlist: true },
+        ''
+      );
+      checkedToolsCount += rootCheck.checkedToolsCount;
+      checkedScopesCount += rootCheck.checkedScopesCount;
+      allViolations.push(...rootCheck.violations);
+    }
+
+    const serverNames = Object.keys(recipeOrConfig.mcpServers);
     if (serverNames.length === 0) {
       allViolations.push({
         code: 'EMPTY_MCP_SERVERS',
@@ -956,7 +1149,7 @@ function validateConnectorConfig(recipeOrConfig, options = {}) {
       connectorId: serverNames.join(',') || null,
       enclave,
       enclaveAllowed: false,
-      readOnly: !allViolations.some((v) => v.code.includes('MUTATING') || v.code.includes('READONLY') || v.code.includes('WILDCARD')),
+      readOnly: !allViolations.some((v) => NON_READONLY_VIOLATION_CODES.has(v.code)),
       inv16Compliant: !allViolations.some((v) => v.code.startsWith('INV16_')),
       checkedToolsCount,
       checkedScopesCount,
@@ -974,7 +1167,7 @@ function validateConnectorConfig(recipeOrConfig, options = {}) {
     connectorId: single.connectorId,
     enclave,
     enclaveAllowed: false,
-    readOnly: !single.violations.some((v) => v.code.includes('MUTATING') || v.code.includes('READONLY') || v.code.includes('WILDCARD')),
+    readOnly: !single.violations.some((v) => NON_READONLY_VIOLATION_CODES.has(v.code)),
     inv16Compliant: !single.violations.some((v) => v.code.startsWith('INV16_')),
     checkedToolsCount: single.checkedToolsCount,
     checkedScopesCount: single.checkedScopesCount,
@@ -996,28 +1189,45 @@ function scrubUntrustedSecrets(text, stats) {
 
   AUTH_HEADER_LITERAL_RE.lastIndex = 0;
   out = out.replace(AUTH_HEADER_LITERAL_RE, (full, hdr, val) => {
-    if (isEnvVarPlaceholderOnly(val)) return full;
+    const trimmedVal = String(val || '').trim();
+    if (isEnvVarPlaceholderOnly(trimmedVal) || /^\[redacted-secret\]$/i.test(trimmedVal)) {
+      return full;
+    }
     stats.secretsScrubbed += 1;
     return `${hdr}: [redacted-secret]`;
   });
   AUTH_HEADER_LITERAL_RE.lastIndex = 0;
 
   BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
-  out = out.replace(BEARER_OR_BASIC_LITERAL_RE, (_full, scheme) => {
+  out = out.replace(BEARER_OR_BASIC_LITERAL_RE, (full, scheme, val) => {
+    if (val.length < 8 || isEnvVarPlaceholderOnly(val) || /^\[redacted-secret\]$/i.test(val)) {
+      return full;
+    }
     stats.secretsScrubbed += 1;
     return `${scheme} [redacted-secret]`;
   });
   BEARER_OR_BASIC_LITERAL_RE.lastIndex = 0;
 
   URL_USERINFO_RE.lastIndex = 0;
-  out = out.replace(URL_USERINFO_RE, (_full, proto) => {
+  out = out.replace(URL_USERINFO_RE, (full, proto, userinfo) => {
+    if (/^\[redacted-secret\]$/i.test(userinfo)) return full;
+    const colonIdx = userinfo.indexOf(':');
+    if (colonIdx === -1) return full;
+    const userPart = userinfo.slice(0, colonIdx);
+    const passPart = userinfo.slice(colonIdx + 1);
+    if ((!userPart || isEnvVarPlaceholderOnly(userPart)) && (!passPart || isEnvVarPlaceholderOnly(passPart))) {
+      return full;
+    }
     stats.secretsScrubbed += 1;
     return `${proto}[redacted-secret]@`;
   });
   URL_USERINFO_RE.lastIndex = 0;
 
   URL_QUERY_SECRET_RE.lastIndex = 0;
-  out = out.replace(URL_QUERY_SECRET_RE, (_full, prefix) => {
+  out = out.replace(URL_QUERY_SECRET_RE, (full, prefix, val) => {
+    if (isEnvVarPlaceholderOnly(val) || /^\[redacted-secret\]$/i.test(val)) {
+      return full;
+    }
     stats.secretsScrubbed += 1;
     return `${prefix}[redacted-secret]`;
   });
@@ -1027,7 +1237,7 @@ function scrubUntrustedSecrets(text, stats) {
   out = out.replace(GENERIC_ASSIGN_SECRET_RE, (full, key, sep, quote, val) => {
     if (
       isEnvVarPlaceholderOnly(val) ||
-      /^(?:example|dummy|placeholder|redacted(?:-secret)?|xxxx|\*\*\*\*|fake)$/i.test(val)
+      /^(?:example|dummy|placeholder|redacted(?:-secret)?|\[redacted-secret\]|xxxx|\*\*\*\*|fake)$/i.test(val)
     ) {
       return full;
     }
@@ -1036,14 +1246,31 @@ function scrubUntrustedSecrets(text, stats) {
   });
   GENERIC_ASSIGN_SECRET_RE.lastIndex = 0;
 
-  // Scrub Base64-encoded secrets using hooks/decomp.js decoder
-  out = out.replace(/[A-Za-z0-9+/_-]{12,}={0,2}/g, (tok) => {
-    const dec = decodeBase64Text(tok);
-    if (!dec) return tok;
+  // Scrub Base64-encoded secrets (full tokens and underscore/dash/slash subtokens)
+  const hasEncodedSecret = (cand) => {
+    if (!cand || cand.length < 12) return false;
+    const dec = decodeBase64Text(cand);
+    if (!dec) return false;
     const norm = normalizeUnicode(dec);
-    if (findSensitiveMatch(norm) || detectEmbeddedSecretReason(norm)) {
+    return Boolean(findSensitiveMatch(norm) || detectEmbeddedSecretReason(norm));
+  };
+  out = out.replace(/[A-Za-z0-9+/_-]{12,}={0,2}/g, (tok) => {
+    if (hasEncodedSecret(tok)) {
       stats.secretsScrubbed += 1;
       return '[redacted-secret]';
+    }
+    if (/[_/-]/.test(tok)) {
+      const parts = tok.split(/([_/-])/);
+      let changed = false;
+      const rebuilt = parts.map((p) => {
+        if (p.length >= 12 && hasEncodedSecret(p)) {
+          changed = true;
+          stats.secretsScrubbed += 1;
+          return '[redacted-secret]';
+        }
+        return p;
+      });
+      if (changed) return rebuilt.join('');
     }
     return tok;
   });
@@ -1070,11 +1297,17 @@ function scrubUntrustedSecrets(text, stats) {
   return out;
 }
 
-function escapeFenceAndWireTags(text, stats) {
-  let out = String(text || '');
+function normalizeFenceConfusables(text) {
+  return String(text || '')
+    .replace(FULLWIDTH_ASCII_RE, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(CONFUSABLE_BRACKET_RE, (ch) => CONFUSABLE_BRACKET_MAP[ch] || ch)
+    .replace(CONFUSABLE_SLASH_RE, '/')
+    .replace(CONFUSABLE_HYPHEN_RE, '-')
+    .replace(CONFUSABLE_UNDERSCORE_RE, '_');
+}
 
-  // Normalize confusable brackets so fullwidth <untrusted_external_human_data> or [CREW-SYNC] cannot evade
-  out = out.replace(CONFUSABLE_BRACKET_RE, (ch) => CONFUSABLE_BRACKET_MAP[ch] || ch);
+function escapeFenceAndWireTags(text, stats) {
+  let out = normalizeFenceConfusables(text);
 
   UNTRUSTED_FENCE_PREFIX_RE.lastIndex = 0;
   out = out.replace(UNTRUSTED_FENCE_PREFIX_RE, (tag) => {
@@ -1183,6 +1416,32 @@ function truncateUtf8ToByteBudget(text, maxBytes) {
   return chars.slice(0, lo).join('');
 }
 
+function boundJsonDepth(val, maxDepth = 32, depth = 0, seen = new WeakSet()) {
+  if (val === null || typeof val !== 'object') return val;
+  if (val instanceof Date || Buffer.isBuffer(val)) return val;
+  if (seen.has(val)) return '[Circular]';
+  if (depth >= maxDepth) return '[max-depth-exceeded]';
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) {
+      return val.map((item) => boundJsonDepth(item, maxDepth, depth + 1, seen));
+    }
+    const out = {};
+    for (const key of Object.keys(val)) {
+      if (DANGEROUS_KEYS.has(key)) continue;
+      Object.defineProperty(out, key, {
+        value: boundJsonDepth(val[key], maxDepth, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  } finally {
+    seen.delete(val);
+  }
+}
+
 function fenceUntrustedPayload(source, rawPayload, options = {}) {
   const safeSource = typeof source === 'string' ? source.trim() : '';
   if (!safeSource || !SOURCE_ID_RE.test(safeSource)) {
@@ -1215,7 +1474,7 @@ function fenceUntrustedPayload(source, rawPayload, options = {}) {
   } else if (rawPayload === undefined || rawPayload === null) {
     rawStr = '';
   } else {
-    rawStr = JSON.stringify(stableSortKeys(rawPayload), null, 2);
+    rawStr = JSON.stringify(stableSortKeys(boundJsonDepth(rawPayload, 32)), null, 2);
   }
 
   const rawBytes = Buffer.byteLength(rawStr, 'utf8');
@@ -1259,13 +1518,19 @@ function fenceUntrustedPayload(source, rawPayload, options = {}) {
   };
 }
 
+function sanitizeSourceId(rawSource) {
+  if (typeof rawSource !== 'string') return null;
+  const trimmed = rawSource.trim();
+  return SOURCE_ID_RE.test(trimmed) ? trimmed : null;
+}
+
 function unwrapFencedPayload(input) {
   let text = '';
   let source = null;
 
   if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.fenced === 'string') {
     text = input.fenced;
-    source = typeof input.source === 'string' ? input.source : null;
+    source = sanitizeSourceId(input.source);
   } else if (typeof input === 'string') {
     text = input;
   } else {
@@ -1278,7 +1543,7 @@ function unwrapFencedPayload(input) {
       trimmed
     );
   const inner = fenceMatch ? fenceMatch[2] : text;
-  if (fenceMatch && !source) source = fenceMatch[1];
+  if (fenceMatch && !source) source = sanitizeSourceId(fenceMatch[1]);
 
   const cleanInner = inner.replace(/\n\.\.\.\[truncated\]\s*$/, '').trim();
   if (cleanInner.startsWith('{') || cleanInner.startsWith('[')) {
@@ -1294,20 +1559,26 @@ function unwrapFencedPayload(input) {
 
 function parseTimestampMs(raw) {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
-    if (raw > 1e15) return Math.floor(raw / 1e6); // nanoseconds -> ms
-    if (raw > 1e12) return Math.floor(raw); // ms
-    if (raw > 1e9) return Math.floor(raw * 1000); // seconds -> ms
+    if (raw >= 1e17) return Math.floor(raw / 1e6); // nanoseconds -> ms
+    if (raw >= 1e14) return Math.floor(raw / 1e3); // microseconds -> ms
+    if (raw >= 1e11) return Math.floor(raw); // ms
+    if (raw >= 1e9) return Math.floor(raw * 1000); // seconds -> ms
     return raw;
   }
   if (typeof raw === 'string' && raw.trim()) {
     const s = raw.trim();
-    if (/^\d{10,19}$/.test(s)) {
+    if (/^\d{10,19}(?:\.\d+)?$/.test(s)) {
       return parseTimestampMs(Number(s));
     }
     const ms = Date.parse(s);
     if (!Number.isNaN(ms)) return ms;
   }
   return null;
+}
+
+function cleanHintMessage(raw) {
+  const { text } = sanitizeUntrustedBody(String(raw || ''));
+  return neutralizeControlTags(sanitizeText(text, 220));
 }
 
 function formatTsIso(ms, rawTs) {
@@ -1318,13 +1589,23 @@ function formatTsIso(ms, rawTs) {
       // ignore
     }
   }
-  if (rawTs !== undefined && rawTs !== null) return String(rawTs).slice(0, 48);
+  if (rawTs !== undefined && rawTs !== null) {
+    const cleaned = cleanHintMessage(String(rawTs).slice(0, 64));
+    return cleaned ? cleaned.slice(0, 48) : null;
+  }
   return null;
 }
 
-function cleanHintMessage(raw) {
-  const { text } = sanitizeUntrustedBody(String(raw || ''));
-  return neutralizeControlTags(sanitizeText(text, 220));
+function normalizeSignalLevel(rawLevel, isError, isWarning) {
+  const s = String(rawLevel || '').trim().toLowerCase();
+  if (s === 'fatal' || s === 'critical' || s === 'panic') return s;
+  if (s === 'error' || s === 'err') return 'error';
+  if (s === 'warn' || s === 'warning') return 'warn';
+  if (s === 'info' || s === 'information') return 'info';
+  if (s === 'debug' || s === 'trace') return 'debug';
+  if (isError) return 'error';
+  if (isWarning) return 'warn';
+  return 'unknown';
 }
 
 function classifySignalLevel(levelRaw, message, statusCode, isErrorFlag) {
@@ -1355,7 +1636,8 @@ function classifySignalLevel(levelRaw, message, statusCode, isErrorFlag) {
   return { isError, isWarning };
 }
 
-function extractEventsFromObject(obj) {
+function extractEventsFromObject(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 8) return [];
   const events = [];
   const pushEvent = (ev) => {
     const message = cleanHintMessage(ev.message || ev.name || ev.title || ev.category || '');
@@ -1367,14 +1649,38 @@ function extractEventsFromObject(obj) {
       timestamp: formatTsIso(tsMs, ev.timestamp),
       order: events.length,
       service: cleanHintMessage(ev.service || ev.component || ''),
-      level: String(ev.level || (isError ? 'error' : isWarning ? 'warn' : 'info')).toLowerCase(),
+      level: normalizeSignalLevel(ev.level, isError, isWarning),
       message,
-      spanId: ev.spanId ? String(ev.spanId).slice(0, 32) : null,
-      parentSpanId: ev.parentSpanId ? String(ev.parentSpanId).slice(0, 32) : null,
+      spanId: ev.spanId ? cleanHintMessage(String(ev.spanId).slice(0, 32)) : null,
+      parentSpanId: ev.parentSpanId ? cleanHintMessage(String(ev.parentSpanId).slice(0, 32)) : null,
       isError,
       isWarning,
     });
   };
+
+  if (Array.isArray(obj)) {
+    const cap = Math.min(obj.length, 500);
+    for (let i = 0; i < cap; i += 1) {
+      const item = obj[i];
+      if (!item || typeof item !== 'object') continue;
+      const sub = extractEventsFromObject(item, depth + 1);
+      if (sub.length > 0) {
+        for (const ev of sub) {
+          events.push({ ...ev, order: events.length });
+        }
+      } else {
+        pushEvent({
+          timestamp: item.timestamp || item.dateCreated || item.ts || item.time,
+          service: item.service || item.component || item.culprit || item.logger,
+          level: item.level || item.severity,
+          message: item.message || item.msg || item.title || item.name || item.event,
+          statusCode: item.statusCode || item.status,
+          isError: item.error === true,
+        });
+      }
+    }
+    return events;
+  }
 
   // Sentry breadcrumbs + exceptions
   const crumbs =
@@ -1395,8 +1701,10 @@ function extractEventsFromObject(obj) {
   }
   if (Array.isArray(obj.entries)) {
     for (const entry of obj.entries) {
-      if (entry && entry.type === 'breadcrumbs' && entry.data && Array.isArray(entry.data.values)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.type === 'breadcrumbs' && entry.data && Array.isArray(entry.data.values)) {
         for (const c of entry.data.values) {
+          if (!c || typeof c !== 'object') continue;
           pushEvent({
             timestamp: c.timestamp,
             service: c.category,
@@ -1406,8 +1714,9 @@ function extractEventsFromObject(obj) {
           });
         }
       }
-      if (entry && entry.type === 'exception' && entry.data && Array.isArray(entry.data.values)) {
+      if (entry.type === 'exception' && entry.data && Array.isArray(entry.data.values)) {
         for (const ex of entry.data.values) {
+          if (!ex || typeof ex !== 'object') continue;
           pushEvent({
             timestamp: obj.dateCreated || obj.timestamp,
             service: ex.module || obj.culprit || obj.platform,
@@ -1421,6 +1730,7 @@ function extractEventsFromObject(obj) {
   }
   if (obj.exception && Array.isArray(obj.exception.values)) {
     for (const ex of obj.exception.values) {
+      if (!ex || typeof ex !== 'object') continue;
       pushEvent({
         timestamp: obj.timestamp || obj.dateCreated,
         service: ex.module || obj.culprit,
@@ -1458,7 +1768,8 @@ function extractEventsFromObject(obj) {
         ? rs.scopeSpans
         : (Array.isArray(rs.instrumentationLibrarySpans) ? rs.instrumentationLibrarySpans : []);
       for (const sc of scopeList) {
-        const spans = Array.isArray(sc && sc.spans) ? sc.spans : [];
+        if (!sc || typeof sc !== 'object') continue;
+        const spans = Array.isArray(sc.spans) ? sc.spans : [];
         for (const sp of spans) {
           if (!sp || typeof sp !== 'object') continue;
           const statusCode = sp.status && (sp.status.code === 2 || sp.status.code === 'STATUS_CODE_ERROR') ? 500 : 200;
@@ -1475,6 +1786,7 @@ function extractEventsFromObject(obj) {
           });
           if (Array.isArray(sp.events)) {
             for (const sev of sp.events) {
+              if (!sev || typeof sev !== 'object') continue;
               pushEvent({
                 timestamp: sev.timeUnixNano || sev.timestamp || sp.startTimeUnixNano,
                 service: svc,
@@ -1497,9 +1809,10 @@ function extractEventsFromObject(obj) {
     for (const item of traceList) {
       if (item && Array.isArray(item.spans)) {
         for (const sp of item.spans) {
+          if (!sp || typeof sp !== 'object') continue;
           const hasErrTag = Array.isArray(sp.tags) && sp.tags.some((t) => t && t.key === 'error' && t.value === true);
           pushEvent({
-            timestamp: sp.startTime ? Math.floor(Number(sp.startTime) / 1000) : sp.timestamp,
+            timestamp: sp.startTime || sp.timestamp,
             service: sp.processID || sp.service,
             level: hasErrTag ? 'error' : 'info',
             message: sp.operationName || sp.name || 'span',
@@ -1583,7 +1896,10 @@ function extractEventsFromObject(obj) {
 
 function extractEventsFromText(rawText) {
   const events = [];
-  const lines = String(rawText || '').split(/\r?\n/);
+  const allLines = String(rawText || '').split(/\r?\n/);
+  const lines = allLines.length > 4000
+    ? [...allLines.slice(0, 2000), ...allLines.slice(-2000)]
+    : allLines;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -1592,14 +1908,15 @@ function extractEventsFromText(rawText) {
         const parsed = JSON.parse(trimmed);
         if (parsed && typeof parsed === 'object') {
           const msg = cleanHintMessage(parsed.message || parsed.msg || parsed.error || parsed.event || trimmed);
-          const tsMs = parseTimestampMs(parsed.timestamp || parsed.ts || parsed.time);
+          const rawTs = parsed.timestamp || parsed.ts || parsed.time;
+          const tsMs = parseTimestampMs(rawTs);
           const { isError, isWarning } = classifySignalLevel(parsed.level || parsed.severity, msg, parsed.statusCode, parsed.error === true);
           events.push({
             tsMs,
-            timestamp: formatTsIso(tsMs, parsed.timestamp || parsed.ts || parsed.time),
+            timestamp: formatTsIso(tsMs, rawTs),
             order: events.length,
             service: cleanHintMessage(parsed.service || parsed.component || ''),
-            level: String(parsed.level || parsed.severity || (isError ? 'error' : isWarning ? 'warn' : 'info')).toLowerCase(),
+            level: normalizeSignalLevel(parsed.level || parsed.severity, isError, isWarning),
             message: msg,
             spanId: null,
             parentSpanId: null,
@@ -1613,7 +1930,7 @@ function extractEventsFromText(rawText) {
       }
     }
 
-    const tsMatch = /^\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?|\d{10,19})\]?\s*(.*)$/.exec(trimmed);
+    const tsMatch = /^\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{10,19}(?:\.\d+)?)\]?\s*(.*)$/.exec(trimmed);
     const rawTs = tsMatch ? tsMatch[1] : null;
     const body = tsMatch ? tsMatch[2] : trimmed;
     const lvlMatch = /\b(FATAL|CRITICAL|ERROR|WARN(?:ING)?|INFO|DEBUG)\b/i.exec(body);
@@ -1626,7 +1943,7 @@ function extractEventsFromText(rawText) {
       timestamp: formatTsIso(tsMs, rawTs),
       order: events.length,
       service: '',
-      level: lvlMatch ? lvlMatch[1].toLowerCase() : (isError ? 'error' : isWarning ? 'warn' : 'info'),
+      level: normalizeSignalLevel(lvlMatch ? lvlMatch[1] : '', isError, isWarning),
       message: msg,
       spanId: null,
       parentSpanId: null,
@@ -1672,6 +1989,7 @@ function extractTimelineHints(fencedOrParsedTrace, options = {}) {
     : MAX_OUTPUT_BYTES;
 
   const unwrapped = unwrapFencedPayload(fencedOrParsedTrace);
+  const resolvedSource = unwrapped.source || sanitizeSourceId(options.source);
   let events = [];
   if (unwrapped.rawObject && typeof unwrapped.rawObject === 'object') {
     events = extractEventsFromObject(unwrapped.rawObject);
@@ -1680,10 +1998,19 @@ function extractTimelineHints(fencedOrParsedTrace, options = {}) {
     events = extractEventsFromText(unwrapped.rawText);
   }
 
+  for (let i = 0; i < events.length; i += 1) {
+    events[i].order = i;
+  }
+
+  // Strict weak ordering: dated events chronologically first, undated events after in arrival order
   events.sort((a, b) => {
-    if (a.tsMs !== null && b.tsMs !== null && a.tsMs !== b.tsMs) {
-      return a.tsMs - b.tsMs;
+    const aHas = a.tsMs !== null && Number.isFinite(a.tsMs);
+    const bHas = b.tsMs !== null && Number.isFinite(b.tsMs);
+    if (aHas && bHas) {
+      if (a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+      return a.order - b.order;
     }
+    if (aHas !== bHas) return aHas ? -1 : 1;
     return a.order - b.order;
   });
 
@@ -1695,15 +2022,30 @@ function extractTimelineHints(fencedOrParsedTrace, options = {}) {
     errorEvents.length > 0
       ? errorEvents[errorEvents.length - 1]
       : (events.length > 0 ? events[events.length - 1] : null);
+  const symptomIdx = symptomEvent ? events.indexOf(symptomEvent) : -1;
+
+  const precedesOrMatchesSymptom = (ev) => {
+    const idx = events.indexOf(ev);
+    if (symptomIdx < 0 || idx < 0) return true;
+    if (idx > symptomIdx) return false;
+    if (
+      ev.tsMs !== null &&
+      symptomEvent.tsMs !== null &&
+      ev.tsMs > symptomEvent.tsMs
+    ) {
+      return false;
+    }
+    return true;
+  };
 
   let divergenceEvent = null;
-  if (warnEvents.length > 0) {
-    divergenceEvent = warnEvents[0];
+  const priorWarns = warnEvents.filter(precedesOrMatchesSymptom);
+  if (priorWarns.length > 0) {
+    divergenceEvent = priorWarns[0];
   } else if (errorEvents.length > 1) {
     divergenceEvent = errorEvents[0];
-  } else if (events.length >= 3 && symptomEvent) {
-    const symptomIdx = events.indexOf(symptomEvent);
-    divergenceEvent = symptomIdx > 1 ? events[1] : (symptomIdx > 0 ? events[0] : symptomEvent);
+  } else if (events.length >= 3 && symptomIdx >= 1) {
+    divergenceEvent = symptomIdx > 1 ? events[1] : events[0];
   } else {
     divergenceEvent = symptomEvent || t0Event;
   }
@@ -1717,7 +2059,7 @@ function extractTimelineHints(fencedOrParsedTrace, options = {}) {
     ok: true,
     schema: SCHEMA_VERSION,
     toolId: TOOL_ID,
-    ...(unwrapped.source ? { source: unwrapped.source } : {}),
+    ...(resolvedSource ? { source: resolvedSource } : {}),
     eventCount: events.length,
     errorCount: errorEvents.length,
     warningCount: warnEvents.length,
@@ -1751,8 +2093,13 @@ function readSafeFileForCli(filePath, rootDir, label) {
     ? path.resolve(filePath)
     : path.resolve(resolvedRoot, filePath);
   const rel = path.relative(resolvedRoot, resolvedFile);
-  const stopDir = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) ? resolvedRoot : null;
-  return readRegularFileBounded(resolvedFile, MAX_INPUT_FILE_BYTES, label, stopDir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw makeError(
+      'PATH_OUTSIDE_ROOT',
+      `Refusing ${label} path outside --root directory: ${filePath}`
+    );
+  }
+  return readRegularFileBounded(resolvedFile, MAX_INPUT_FILE_BYTES, label, resolvedRoot);
 }
 
 function parseCliArgs(argv = process.argv.slice(2)) {
@@ -1771,8 +2118,11 @@ function parseCliArgs(argv = process.argv.slice(2)) {
 
   const positionals = [];
   const takeValue = (args, idx, inlineVal, flag) => {
-    if (inlineVal !== null) return { val: inlineVal, nextIndex: idx };
-    if (idx + 1 >= args.length) {
+    if (inlineVal !== null) {
+      if (!inlineVal) throw makeError('INVALID_CLI', `Missing value for ${flag}`);
+      return { val: inlineVal, nextIndex: idx };
+    }
+    if (idx + 1 >= args.length || String(args[idx + 1]).startsWith('-')) {
       throw makeError('INVALID_CLI', `Missing value for ${flag}`);
     }
     return { val: args[idx + 1], nextIndex: idx + 1 };
@@ -1945,9 +2295,9 @@ function buildFenceCliResponse(fencedResult, hints, opts) {
     fullReportPath = written.relativePath;
   }
 
-  // Keep default CLI JSON strictly <= 8192 UTF-8 bytes; allow up to 16 KiB envelope when explicit --max-bytes > 8192
+  // Keep default CLI JSON strictly <= 8192 UTF-8 bytes; allow up to 16384 hard ceiling when --max-bytes > 8192
   const stdoutBudget = opts.maxBytes !== null && opts.maxBytes > MAX_OUTPUT_BYTES
-    ? Math.min(HARD_MAX_RESPONSE_BYTES + 2048, opts.maxBytes + 2048)
+    ? Math.min(HARD_MAX_RESPONSE_BYTES, opts.maxBytes)
     : MAX_OUTPUT_BYTES;
 
   // Compact hints first without touching `fenced`
@@ -1961,6 +2311,7 @@ function buildFenceCliResponse(fencedResult, hints, opts) {
     ok: true,
     schema: SCHEMA_VERSION,
     toolId: TOOL_ID,
+    ...(opts.enclave ? { enclave: true } : {}),
     source: fencedResult.source,
     bytes: fencedResult.bytes,
     rawBytes: fencedResult.rawBytes,
@@ -1973,20 +2324,45 @@ function buildFenceCliResponse(fencedResult, hints, opts) {
     fenced: fencedResult.fenced,
   };
 
-  // Shrink fenced snippet if the enclosing JSON wrapper pushes total bytes over stdoutBudget
-  const serialized = JSON.stringify(stableSortKeys(baseEnvelope));
-  if (Buffer.byteLength(`${serialized}\n`, 'utf8') > stdoutBudget) {
-    const overhead = Buffer.byteLength(
-      `${JSON.stringify(stableSortKeys({ ...baseEnvelope, fenced: '' }))}\n`,
-      'utf8'
+  const measureEnvelopeBytes = (env) =>
+    Buffer.byteLength(`${JSON.stringify(stableSortKeys(env))}\n`, 'utf8');
+
+  // Shrink fenced snippet using actual JSON-serialized byte length so Stage E never drops `fenced`
+  if (measureEnvelopeBytes(baseEnvelope) > stdoutBudget) {
+    const innerBody = fencedResult.fenced
+      .replace(/^<untrusted_external_human_data[^>]*>\n?/, '')
+      .replace(/\n?<\/untrusted_external_human_data>$/, '');
+
+    let overhead = measureEnvelopeBytes({ ...baseEnvelope, fenced: '' });
+    if (overhead > stdoutBudget - 512) {
+      baseEnvelope.timelineHints = compactPayload(hints, {
+        maxBytes: 512,
+        censor: false,
+        preserveKeys: new Set(['causalChainHint']),
+      }).data;
+      overhead = measureEnvelopeBytes({ ...baseEnvelope, fenced: '' });
+    }
+
+    const jsonFencedBudget = Math.max(128, stdoutBudget - overhead - 8);
+    const initialJsonFencedBytes = Buffer.byteLength(JSON.stringify(baseEnvelope.fenced), 'utf8');
+    let trialMaxBytes = Math.max(
+      256,
+      Math.floor(fencedResult.bytes * (jsonFencedBudget / Math.max(1, initialJsonFencedBytes))) - 32
     );
-    const availableForFenced = Math.max(256, stdoutBudget - overhead - 16);
-    const reFenced = fenceUntrustedPayload(fencedResult.source, fencedResult.fenced.replace(/^<untrusted_external_human_data[^>]*>\n?/, '').replace(/\n?<\/untrusted_external_human_data>$/, ''), {
-      maxBytes: availableForFenced,
-    });
-    baseEnvelope.fenced = reFenced.fenced;
-    baseEnvelope.bytes = reFenced.bytes;
-    baseEnvelope.truncated = fencedResult.truncated || reFenced.truncated;
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const reFenced = fenceUntrustedPayload(fencedResult.source, innerBody, {
+        maxBytes: trialMaxBytes,
+      });
+      baseEnvelope.fenced = reFenced.fenced;
+      baseEnvelope.bytes = reFenced.bytes;
+      baseEnvelope.truncated = fencedResult.truncated || reFenced.truncated;
+      const total = measureEnvelopeBytes(baseEnvelope);
+      if (total <= stdoutBudget || trialMaxBytes <= 256) break;
+      const curJsonFencedBytes = Buffer.byteLength(JSON.stringify(baseEnvelope.fenced), 'utf8');
+      const scaled = Math.floor(trialMaxBytes * (jsonFencedBudget / Math.max(1, curJsonFencedBytes))) - 16;
+      trialMaxBytes = Math.max(256, Math.min(Math.floor(trialMaxBytes * 0.8), scaled));
+    }
   }
 
   // IMPORTANT: pass censor:false so compactPayload does NOT strip <untrusted_external_human_data> wrapper
@@ -2053,7 +2429,18 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
       const fencedResult = fenceUntrustedPayload(opts.source, raw, {
         maxBytes: opts.maxBytes,
       });
-      const hints = extractTimelineHints(fencedResult);
+      let hintsInput = null;
+      const trimmedRaw = raw.trim();
+      if (trimmedRaw.startsWith('{') || trimmedRaw.startsWith('[')) {
+        try {
+          hintsInput = boundJsonDepth(JSON.parse(trimmedRaw), 32);
+        } catch {
+          hintsInput = null;
+        }
+      }
+      const hints = hintsInput !== null
+        ? extractTimelineHints(hintsInput, { source: opts.source })
+        : extractTimelineHints(sanitizeUntrustedBody(raw).text, { source: opts.source });
       const compacted = buildFenceCliResponse(fencedResult, hints, opts);
       io.stdout.write(`${compacted.json}\n`);
       return 0;

@@ -19,6 +19,7 @@ const {
   VALID_CATEGORIES,
   ALLOWED_WIN_PATHEXT,
   SCRUBBED_ENV_KEYS,
+  EXTRA_PM_SCRUB_KEYS,
   filterWindowsPathext,
   scrubChildEnv,
   findExecutable,
@@ -30,6 +31,7 @@ const {
   resolveWindowsSafeInvocation,
   buildInstallPlan,
   executeInstallPlan,
+  formatReportJson,
   parseCliArgs,
   runCli,
 } = require('../scripts/install-tools');
@@ -414,17 +416,103 @@ test('POSIX X_OK check, Windows PATHEXT .ps1 exclusion, and Windows .cmd/.bat ->
     resolveWindowsSafeInvocation(symCmd, ['--help'], { PATH: winBin }, { platform: 'win32', includeDefaultDirs: false })
   );
 
-  // .cmd without sibling .ps1 and POSIX passthrough remain unchanged
+  // .cmd without sibling .ps1 must fail closed (CVE-2024-27980); trailing-space .ps1 and missing pwsh must fail closed
   const plainCmd = path.join(winBin, 'plain.cmd');
   fs.writeFileSync(plainCmd, '@echo off\n', 'utf8');
-  assert.deepStrictEqual(
-    resolveWindowsSafeInvocation(plainCmd, ['install'], { PATH: winBin }, { platform: 'win32', includeDefaultDirs: false }),
-    { binary: plainCmd, args: ['install'] }
+  assert.throws(() =>
+    resolveWindowsSafeInvocation(plainCmd, ['install'], { PATH: winBin }, { platform: 'win32', includeDefaultDirs: false })
+  );
+  assert.throws(() =>
+    resolveWindowsSafeInvocation(`${ps1Only}   `, ['--version'], { PATH: winBin }, { platform: 'win32', includeDefaultDirs: false })
+  );
+  assert.throws(() =>
+    resolveWindowsSafeInvocation(scoopCmd, ['install', 'd2'], { PATH: '' }, { platform: 'win32', includeDefaultDirs: false })
   );
   assert.deepStrictEqual(
     resolveWindowsSafeInvocation('/usr/bin/npm', ['install'], {}, { platform: 'linux' }),
     { binary: '/usr/bin/npm', args: ['install'] }
   );
+
+  // Relative PATH entries must be ignored (CWD hijack defense) & non-ast-grep sg binary must be rejected
+  assert.strictEqual(
+    findExecutable('rustygraphify', { PATH: '.' }, { platform: 'linux', includeDefaultDirs: false }),
+    null
+  );
+  const fakeNonAstGrepSg = path.join(posixBin, 'sg');
+  fs.writeFileSync(fakeNonAstGrepSg, '#!/bin/sh\necho "sg: invalid option"\nexit 1\n', { mode: 0o755 });
+  assert.strictEqual(
+    detectToolBinary('ast-grep', { PATH: posixBin }, { platform: process.platform, includeDefaultDirs: false }),
+    null
+  );
+  assert.strictEqual(
+    detectToolBinary(
+      'ast-grep',
+      { PATH: posixBin },
+      {
+        platform: process.platform,
+        includeDefaultDirs: false,
+        spawnFn: () => ({ status: 0, stdout: 'ast-grep 0.30.0', stderr: '' }),
+      }
+    ),
+    fakeNonAstGrepSg
+  );
+
+  // Cross-OS --platform without --dry-run must fail closed, and package-manager hijack env keys must be scrubbed
+  const crossPlat = process.platform === 'win32' ? 'linux' : 'win32';
+  const crossPlatRes = runInstallerCli(['--platform', crossPlat, '--json']);
+  assert.strictEqual(crossPlatRes.status, 1);
+
+  const pmEnv = {
+    PATH: '/usr/bin',
+    NPM_CONFIG_SCRIPT_SHELL: '/tmp/evil.sh',
+    RUSTC_WRAPPER: '/tmp/evil-rustc',
+    HOMEBREW_CURL_PATH: '/tmp/evil-curl',
+  };
+  let capturedPmEnv = null;
+  executeInstallPlan(
+    buildInstallPlan({
+      platform: 'linux',
+      tools: ['madge'],
+      managers: { npm: '/usr/bin/npm' },
+      skipDetectInstalled: true,
+      includeDefaultDirs: false,
+      env: pmEnv,
+    }),
+    {
+      dryRun: false,
+      env: pmEnv,
+      includeDefaultDirs: false,
+      spawnFn: (_b, _a, opts) => {
+        capturedPmEnv = opts.env;
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    }
+  );
+  for (const k of EXTRA_PM_SCRUB_KEYS) {
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(capturedPmEnv, k), false, `Expected ${k} scrubbed`);
+  }
+
+  // formatReportJson enforces <= 8192 bytes INCLUDING trailing newline even on oversized payloads
+  const hugeReport = {
+    schema: SCHEMA_VERSION,
+    platform: 'linux',
+    dryRun: true,
+    managers: ['npm'],
+    summary: { total: 40, alreadyInstalled: 0, installed: 0, wouldInstall: 40, failed: 0, manualRequired: 0 },
+    results: Array.from({ length: 40 }, (_, idx) => ({
+      id: `tool-${idx}`,
+      category: 'graph',
+      action: 'install',
+      status: 'would-install',
+      ok: true,
+      manager: 'npm',
+      command: `npm install -g tool-${idx}-${'x'.repeat(240)}`,
+    })),
+  };
+  const formattedJson = formatReportJson(hugeReport);
+  assert.ok(Buffer.byteLength(`${formattedJson}\n`, 'utf8') <= MAX_JSON_BYTES);
+  const parsedFormatted = JSON.parse(formattedJson);
+  assert.strictEqual(parsedFormatted.truncated, true);
 });
 
 test('Static security scan and packaging invariants across scripts/install-tools.js, package.json, and .gitignore', () => {
@@ -437,8 +525,10 @@ test('Static security scan and packaging invariants across scripts/install-tools
   assert.strictEqual(/\beval\s*\(/.test(src), false, 'Must not contain eval()');
   assert.strictEqual(/new\s+Function\b/.test(src), false, 'Must not contain new Function');
   assert.ok(/shell\s*:\s*false/.test(src), 'Must explicitly set shell: false');
-  assert.strictEqual(/\/Users\/[A-Za-z0-9._-]+/.test(src), false, 'Must not contain hardcoded /Users/ path');
-  assert.strictEqual(/\/home\/[A-Za-z0-9._-]+/.test(src), false, 'Must not contain hardcoded /home/ path');
+  const posixUsersRe = new RegExp('/(?:' + 'Users|home)/[A-Za-z0-9._-]+');
+  const winUsersRe = new RegExp('[A-Za-z]:\\\\' + 'Users\\\\[A-Za-z0-9._-]+');
+  assert.strictEqual(posixUsersRe.test(src), false, 'Must not contain hardcoded POSIX home path');
+  assert.strictEqual(winUsersRe.test(src), false, 'Must not contain hardcoded Windows home path');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   for (const scriptName of ['check:tools', 'install:tools', 'arch:audit', 'slice:verify', 'variant:scan']) {
@@ -447,7 +537,7 @@ test('Static security scan and packaging invariants across scripts/install-tools
   assert.ok(Array.isArray(pkg.files));
   assert.ok(pkg.files.includes('engine/'));
   assert.ok(pkg.files.includes('scripts/install-tools.js'));
-  for (const excluded of ['.maestro/', 'test/', '.propellerhead.json', 'assets/options/']) {
+  for (const excluded of ['.maestro/', 'test/', '.propellerhead.json', 'assets/options/', '.crew/flashmob/']) {
     assert.strictEqual(pkg.files.includes(excluded), false, `package.json files must exclude ${excluded}`);
   }
 

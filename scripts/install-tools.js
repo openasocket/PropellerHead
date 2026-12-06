@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { SCRUBBED_ENV_KEYS, scrubChildEnv } = require('../engine/compact');
+const { assertNoAncestorSymlinks } = require('../lib/fs-safe');
 const { getHomeDir } = require('../hooks/ensemble');
 
 const SCHEMA_VERSION = 'propellerhead.install-tools.v1';
@@ -22,6 +23,18 @@ const MAX_JSON_BYTES = 8192;
 const VALID_CATEGORIES = Object.freeze(new Set(['graph', 'rust', 'diagram', 'all']));
 const ALLOWED_WIN_PATHEXT = Object.freeze(['.exe', '.cmd', '.bat', '.com']);
 const ALLOWED_WIN_PATHEXT_SET = new Set(ALLOWED_WIN_PATHEXT);
+const SAFE_BIN_NAME_RE = /^[A-Za-z0-9._+-]+$/;
+const POSIX_SYSTEM_SG_PATHS = new Set(['/usr/bin/sg', '/bin/sg', '/sbin/sg', '/usr/sbin/sg']);
+const EXTRA_PM_SCRUB_KEYS = Object.freeze([
+  'NPM_CONFIG_SCRIPT_SHELL',
+  'NPM_CONFIG_REGISTRY',
+  'RUSTC_WRAPPER',
+  'RUSTC_WORKSPACE_WRAPPER',
+  'HOMEBREW_CURL_PATH',
+  'HOMEBREW_GIT_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'LD_AUDIT',
+]);
 
 const TOOL_CATALOG = Object.freeze({
   'dependency-cruiser': Object.freeze({
@@ -242,9 +255,7 @@ function findExecutable(binName, env = process.env, options = {}) {
   if (
     typeof binName !== 'string' ||
     binName.trim().length === 0 ||
-    binName.includes('/') ||
-    binName.includes('\\') ||
-    binName.includes('\0') ||
+    !SAFE_BIN_NAME_RE.test(binName) ||
     binName.includes('..')
   ) {
     throw new Error(`Invalid executable name: "${String(binName)}"`);
@@ -253,9 +264,17 @@ function findExecutable(binName, env = process.env, options = {}) {
   const platform = normalizePlatform(options.platform || process.platform);
   const isWin = platform === 'win32';
   const safeEnv = env || {};
-  const home = getHomeDir(safeEnv);
+  const home =
+    getEnvCaseInsensitive(safeEnv, 'HOME') ||
+    getEnvCaseInsensitive(safeEnv, 'USERPROFILE') ||
+    getHomeDir(safeEnv);
   const pathSep = isWin ? ';' : ':';
-  const rawDirs = String(getEnvCaseInsensitive(safeEnv, 'PATH') || '').split(pathSep).filter(Boolean);
+  const rawDirs = String(getEnvCaseInsensitive(safeEnv, 'PATH') || '')
+    .split(pathSep)
+    .filter((d) => {
+      if (!d) return false;
+      return isWin ? (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(d) || path.posix.isAbsolute(d)) : path.posix.isAbsolute(d);
+    });
 
   const linuxbrewBin = path.posix.join('/', 'home', 'linuxbrew', '.linuxbrew', 'bin');
   const extraDirs = options.includeDefaultDirs === false
@@ -313,12 +332,40 @@ function detectPackageManagers(env = process.env, options = {}) {
   return detected;
 }
 
+function isAstGrepSgBinary(candidatePath, env, options = {}) {
+  if (POSIX_SYSTEM_SG_PATHS.has(candidatePath)) {
+    return false;
+  }
+  const platform = normalizePlatform(options.platform || process.platform);
+  if (platform !== process.platform) {
+    return true;
+  }
+  const spawnFn = options.spawnFn || spawnSync;
+  const scrubbed = scrubChildEnv(env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
+  const res = spawnFn(candidatePath, ['--version'], {
+    env: scrubbed,
+    encoding: 'utf8',
+    timeout: 2000,
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!res || res.error || res.status !== 0) return false;
+  const output = `${res.stdout || ''}\n${res.stderr || ''}`;
+  return /\bast-grep\b/i.test(output);
+}
+
 function detectToolBinary(toolId, env = process.env, options = {}) {
   const spec = TOOL_CATALOG[toolId];
   if (!spec) return null;
+  const platform = normalizePlatform(options.platform || process.platform);
   for (const bin of spec.binaries) {
     const found = findExecutable(bin, env, options);
-    if (found) return found;
+    if (!found) continue;
+    if (toolId === 'ast-grep' && bin === 'sg' && platform !== 'win32') {
+      if (!isAstGrepSgBinary(found, env, options)) continue;
+    }
+    return found;
   }
   return null;
 }
@@ -409,7 +456,8 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
   if (platform !== 'win32' || typeof binary !== 'string') {
     return { binary, args };
   }
-  const lower = binary.toLowerCase();
+  const cleaned = binary.replace(/[.\s]+$/, '');
+  const lower = cleaned.toLowerCase();
   if (lower.endsWith('.ps1')) {
     throw new Error('Refusing direct .ps1 execution without safe pwsh launcher');
   }
@@ -418,27 +466,32 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
   }
 
   // Prefer sibling .ps1 executed directly by pwsh/powershell (avoid cmd.exe shim parsing)
-  const siblingPs1 = `${binary.slice(0, -4)}.ps1`;
+  const siblingPs1 = `${cleaned.slice(0, -4)}.ps1`;
   let siblingStat = null;
   try {
     siblingStat = fs.lstatSync(siblingPs1);
   } catch {
     siblingStat = null;
   }
-  if (siblingStat) {
-    if (siblingStat.isSymbolicLink() || !siblingStat.isFile()) {
-      throw new Error(`Refusing unsafe sibling .ps1 script: ${siblingPs1}`);
-    }
-    const pwsh =
-      findExecutable('pwsh', env, { platform, includeDefaultDirs: options.includeDefaultDirs }) ||
-      findExecutable('powershell', env, { platform, includeDefaultDirs: options.includeDefaultDirs }) ||
-      'powershell.exe';
-    return {
-      binary: pwsh,
-      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', siblingPs1, ...args],
-    };
+  if (!siblingStat) {
+    throw new Error(
+      `Refusing direct Windows .cmd/.bat shim execution without a verified sibling .ps1 script: ${binary}`
+    );
   }
-  return { binary, args };
+  assertNoAncestorSymlinks(siblingPs1, 'sibling .ps1 script');
+  if (siblingStat.isSymbolicLink() || !siblingStat.isFile()) {
+    throw new Error(`Refusing unsafe sibling .ps1 script: ${siblingPs1}`);
+  }
+  const pwsh =
+    findExecutable('pwsh', env, { platform, includeDefaultDirs: options.includeDefaultDirs }) ||
+    findExecutable('powershell', env, { platform, includeDefaultDirs: options.includeDefaultDirs });
+  if (!pwsh) {
+    throw new Error('Refusing Windows .ps1 execution: neither pwsh nor powershell found on PATH');
+  }
+  return {
+    binary: pwsh,
+    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', siblingPs1, ...args],
+  };
 }
 
 function buildInstallPlan(options = {}) {
@@ -496,7 +549,7 @@ function buildInstallPlan(options = {}) {
 
 function executeInstallPlan(plan, options = {}) {
   const dryRun = Boolean(options.dryRun);
-  const env = scrubChildEnv(options.env || process.env);
+  const env = scrubChildEnv(options.env || process.env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
   const spawnFn = options.spawnFn || spawnSync;
   const failFast = Boolean(options.failFast);
   const timeoutMs = Math.max(10000, Number(options.timeoutMs) || 300000);
@@ -670,12 +723,13 @@ function getUsageText() {
 }
 
 function formatReportJson(report) {
+  const bodyBudget = MAX_JSON_BYTES - 1; // reserve 1 byte for trailing '\n'
   const pretty = JSON.stringify(report, null, 2);
-  if (Buffer.byteLength(pretty, 'utf8') <= MAX_JSON_BYTES) {
+  if (Buffer.byteLength(pretty, 'utf8') <= bodyBudget) {
     return pretty;
   }
   const compact = JSON.stringify(report);
-  if (Buffer.byteLength(compact, 'utf8') <= MAX_JSON_BYTES) {
+  if (Buffer.byteLength(compact, 'utf8') <= bodyBudget) {
     return compact;
   }
   const trimmed = {
@@ -694,7 +748,16 @@ function formatReportJson(report) {
       command: r.command,
     })),
   };
-  return JSON.stringify(trimmed);
+  let out = JSON.stringify(trimmed);
+  let omitted = 0;
+  while (Buffer.byteLength(out, 'utf8') > bodyBudget && trimmed.results.length > 0) {
+    trimmed.results.pop();
+    omitted += 1;
+    trimmed.truncated = true;
+    trimmed.omitted = omitted;
+    out = JSON.stringify(trimmed);
+  }
+  return out;
 }
 
 function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr }) {
@@ -716,14 +779,25 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
 
   let plan;
   try {
+    const requestedPlatform = opts.platform ? normalizePlatform(opts.platform) : normalizePlatform(process.platform);
+    const hostPlatform = normalizePlatform(process.platform);
+    if (opts.platform && requestedPlatform !== hostPlatform && !opts.dryRun) {
+      throw new Error(
+        `Cross-platform override --platform=${requestedPlatform} is only allowed with --dry-run, --check, or --list`
+      );
+    }
     plan = buildInstallPlan({
-      platform: opts.platform || process.platform,
+      platform: requestedPlatform,
       categories: opts.categories,
       tools: opts.tools,
       noSudo: opts.noSudo,
     });
   } catch (err) {
-    stderr.write(`[propellerhead-install-tools] ${err.message}\n`);
+    if (opts.json) {
+      stderr.write(`${JSON.stringify({ ok: false, schema: SCHEMA_VERSION, error: err.message })}\n`);
+    } else {
+      stderr.write(`[propellerhead-install-tools] ${err.message}\n`);
+    }
     return 1;
   }
 
@@ -733,25 +807,35 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
     );
   }
 
-  const report = executeInstallPlan(plan, {
-    dryRun: opts.dryRun,
-    failFast: opts.failFast,
-    inheritStdio: !opts.json && !opts.dryRun,
-    onProgress: (rec) => {
-      if (opts.json) return;
-      if (rec.status === 'skipped-installed') {
-        stdout.write(`  [ok]      ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) already installed at ${rec.installedPath}\n`);
-      } else if (rec.status === 'would-install') {
-        stdout.write(`  [plan]    ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) -> ${rec.command}\n`);
-      } else if (rec.status === 'installed') {
-        stdout.write(`  [added]   ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) installed via ${rec.manager}\n`);
-      } else if (rec.status === 'manual-required') {
-        stdout.write(`  [manual]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.note}\n`);
-      } else {
-        stdout.write(`  [failed]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.command} -> ${rec.error || `exit ${rec.exitCode}`}\n`);
-      }
-    },
-  });
+  let report;
+  try {
+    report = executeInstallPlan(plan, {
+      dryRun: opts.dryRun,
+      failFast: opts.failFast,
+      inheritStdio: !opts.json && !opts.dryRun,
+      onProgress: (rec) => {
+        if (opts.json) return;
+        if (rec.status === 'skipped-installed') {
+          stdout.write(`  [ok]      ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) already installed at ${rec.installedPath}\n`);
+        } else if (rec.status === 'would-install') {
+          stdout.write(`  [plan]    ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) -> ${rec.command}\n`);
+        } else if (rec.status === 'installed') {
+          stdout.write(`  [added]   ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) installed via ${rec.manager}\n`);
+        } else if (rec.status === 'manual-required') {
+          stdout.write(`  [manual]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.note}\n`);
+        } else {
+          stdout.write(`  [failed]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.command} -> ${rec.error || `exit ${rec.exitCode}`}\n`);
+        }
+      },
+    });
+  } catch (err) {
+    if (opts.json) {
+      stderr.write(`${JSON.stringify({ ok: false, schema: SCHEMA_VERSION, error: err.message })}\n`);
+    } else {
+      stderr.write(`[propellerhead-install-tools] ${err.message}\n`);
+    }
+    return 1;
+  }
 
   if (opts.json) {
     stdout.write(`${formatReportJson(report)}\n`);
@@ -790,6 +874,7 @@ module.exports = {
   VALID_CATEGORIES,
   ALLOWED_WIN_PATHEXT,
   SCRUBBED_ENV_KEYS,
+  EXTRA_PM_SCRUB_KEYS,
   filterWindowsPathext,
   scrubChildEnv,
   findExecutable,
@@ -801,6 +886,7 @@ module.exports = {
   resolveWindowsSafeInvocation,
   buildInstallPlan,
   executeInstallPlan,
+  formatReportJson,
   parseCliArgs,
   runCli,
 };
