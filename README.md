@@ -565,7 +565,7 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
 
 ## 8. License & Crew Universe Links
 
-- **License:** [MIT](LICENSE)
+- **License:** AGPL-3.0-only — see [LICENSE](./LICENSE). Commercial dual-licensing for proprietary or closed-source use is available via [thecrewis.here](https://thecrewis.here).
 - **Documentation:** [`INSTALL.md`](INSTALL.md) · [`SPEC.md`](SPEC.md) · [`CREW_PROTOCOL.md`](CREW_PROTOCOL.md)
 - **Crew Universe:** [thecrewis.here](https://thecrewis.here) · [thecrewis.here/propellerhead](https://thecrewis.here/propellerhead)
 

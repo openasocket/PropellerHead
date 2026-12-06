@@ -15,7 +15,7 @@ PropellerHead/
 ├── AGENTS.md                           # <= 110 line core PropellerHead ruleset (matches skills/propellerhead/SKILL.md body)
 ├── CREW_PROTOCOL.md                    # 13-Persona Crew wire protocol, drop-in registry & 3-Tier Memory spec
 ├── INSTALL.md                          # Cross-platform 9-harness installer, flags & destination reference
-├── LICENSE                             # MIT License
+├── LICENSE                             # GNU AGPL-3.0-only License
 ├── README.md                           # 8-section documentation, dual-adaptive hero/badges/seals, gates & FAQ
 ├── SPEC.md                             # This engineering specification
 ├── crew-persona.json                   # §4.5 self-describing drop-in persona descriptor + 9-harness installerTargets + relative "tooling" auto-discovery metadata

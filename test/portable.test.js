@@ -365,7 +365,7 @@ test('version lockstep across all manifests, README badge, SPEC.md, and installe
 
   const readme = readText('README.md');
   assert.ok(readme.includes(`version-v${expected}%20`), `README.md badge URL must match v${expected}`);
-  assert.ok(readme.includes(`alt="v${expected} · MIT"`), `README.md badge alt must match v${expected}`);
+  assert.ok(readme.includes(`alt="v${expected} · AGPL-3.0-only"`), `README.md badge alt must match v${expected}`);
 
   const spec = readText('SPEC.md');
   assert.ok(spec.includes(`"version": "${expected}"`), `SPEC.md package.json tree note must match ${expected}`);
