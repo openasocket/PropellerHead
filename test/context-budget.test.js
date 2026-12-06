@@ -1,0 +1,468 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const { registerCrewPresence, loadAndValidatePersonaManifest } = require('../scripts/install-all');
+const { REQUIRED_CHROME_FLAGS, assertSafeChromeLaunch } = require('../engine/compact');
+
+const ROOT = path.resolve(__dirname, '..');
+const MAX_SKILL_DESC_BYTES = 140;
+const MAX_CONTEXT_FILE_BYTES = 24576; // 24 KiB
+const MAX_ENGINE_JSON_BYTES = 8192; // 8 KiB
+
+const DATASET_EXTENSIONS = new Set([
+  '.csv',
+  '.tsv',
+  '.json',
+  '.jsonl',
+  '.parquet',
+  '.sqlite',
+  '.db',
+]);
+
+const ENV_VARS_TO_CLEAR = [
+  'CREW_ACTIVE_PERSONA',
+  'CREW_SOLO_PERSONA',
+  'CREW_ENABLED',
+  'CREW_EAGER_LOAD',
+  'PROPELLERHEAD_LEVEL',
+  'PROPELLERHEAD_AUTO_ACTIVATE',
+  'PROPELLERHEAD_GUARD',
+  'PROPELLERHEAD_SUBAGENTS',
+  'CREW_SESSION_STATE_DIR',
+  'CREW_HARNESS',
+  'CLAUDE_PLUGIN_ROOT',
+  'CLAUDECODE',
+  'CLAUDE_CODE_ENTRYPOINT',
+  'CODEX_THREAD_ID',
+  'CODEX_SANDBOX',
+  'CODEX_CI',
+  'GROK_SESSION_ID',
+  'GROK_WORKSPACE_ROOT',
+  'GROK_HOOK_EVENT',
+  'ANTIGRAVITY_CLI',
+  'ANTIGRAVITY_AGENT',
+  'AGY_SESSION_ID',
+  'CURSOR_PLUGIN_ROOT',
+  'CURSOR_TRACE_ID',
+  'COPILOT_CLI',
+  'GITHUB_COPILOT_CLI',
+  'GEMINI_CLI',
+  'GEMINI_EXTENSION_ROOT',
+  'PI_CODING_AGENT_DIR',
+  'OMP_SESSION_ID',
+  'OPENCODE_SESSION_ID',
+  'KILO_SESSION_ID',
+  'CREW_APP',
+  'CREW_RUN_ID',
+];
+
+function walkFiles(dirPath, out = []) {
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(fullPath, out);
+    } else if (entry.isFile()) {
+      out.push(fullPath);
+    }
+  }
+  return out;
+}
+
+function stripMatchingQuotes(value) {
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+function makeStandaloneEnv(tmpHome) {
+  const env = {
+    ...process.env,
+    HOME: tmpHome,
+    USERPROFILE: tmpHome,
+    CREW_CONFIG_DIR: path.join(tmpHome, '.config', 'crew'),
+    PROPELLERHEAD_STATE_DIR: path.join(tmpHome, 'state'),
+  };
+  for (const key of ENV_VARS_TO_CLEAR) {
+    delete env[key];
+  }
+  return env;
+}
+
+test('skills frontmatter enforces <= 140B single-line description, disable-model-invocation, allow_implicit_invocation: false, and INV-02 parity', () => {
+  const skillsDir = path.join(ROOT, 'skills');
+  const skillNames = fs
+    .readdirSync(skillsDir, { withFileTypes: true })
+    .filter((ent) => ent.isDirectory())
+    .map((ent) => ent.name);
+
+  assert.ok(skillNames.length >= 6, `Expected >= 6 skills, got ${skillNames.length}`);
+  for (const required of [
+    'propellerhead',
+    'propellerhead-decomp',
+    'propellerhead-premortem',
+    'propellerhead-postmortem',
+    'propellerhead-gain',
+    'propellerhead-memory',
+  ]) {
+    assert.ok(skillNames.includes(required), `Missing required skill directory: ${required}`);
+  }
+
+  for (const skillName of skillNames) {
+    const skillPath = path.join(skillsDir, skillName, 'SKILL.md');
+    assert.strictEqual(fs.existsSync(skillPath), true, `Missing ${skillPath}`);
+    const raw = fs.readFileSync(skillPath, 'utf8');
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `skills/${skillName}/SKILL.md missing YAML frontmatter`);
+
+    const fmLines = fmMatch[1].split(/\r?\n/);
+    const descIdx = fmLines.findIndex((line) => /^description:[ \t]*/.test(line));
+    assert.ok(descIdx >= 0, `skills/${skillName}/SKILL.md missing description in frontmatter`);
+
+    const rawDescValue = fmLines[descIdx].replace(/^description:[ \t]*/, '').trim();
+    assert.ok(rawDescValue.length > 0, `skills/${skillName}/SKILL.md description must not be empty`);
+    assert.ok(
+      !/^[>|][+-]?$/.test(rawDescValue),
+      `skills/${skillName}/SKILL.md description must be single-line, not block scalar "${rawDescValue}"`
+    );
+
+    const nextLine = descIdx + 1 < fmLines.length ? fmLines[descIdx + 1] : '';
+    assert.strictEqual(
+      /^[ \t]+\S/.test(nextLine),
+      false,
+      `skills/${skillName}/SKILL.md description must not wrap onto indented continuation lines`
+    );
+
+    const desc = stripMatchingQuotes(rawDescValue);
+    const descBytes = Buffer.byteLength(desc, 'utf8');
+    assert.ok(
+      descBytes > 0 && descBytes <= MAX_SKILL_DESC_BYTES,
+      `skills/${skillName}/SKILL.md description is ${descBytes} UTF-8 bytes (max ${MAX_SKILL_DESC_BYTES})`
+    );
+
+    assert.match(
+      fmMatch[1],
+      /^disable-model-invocation:\s*true\s*$/m,
+      `skills/${skillName}/SKILL.md must set disable-model-invocation: true`
+    );
+
+    const openAiYamlPath = path.join(skillsDir, skillName, 'agents', 'openai.yaml');
+    assert.strictEqual(fs.existsSync(openAiYamlPath), true, `Missing ${openAiYamlPath}`);
+    const openAiYaml = fs.readFileSync(openAiYamlPath, 'utf8');
+    assert.match(
+      openAiYaml,
+      /^\s*allow_implicit_invocation:\s*false\s*$/m,
+      `skills/${skillName}/agents/openai.yaml must set allow_implicit_invocation: false`
+    );
+  }
+
+  // INV-02: AGENTS.md and skills/propellerhead/SKILL.md body byte-for-byte parity <= 110 lines
+  const agentsRaw = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
+  const rootSkillRaw = fs.readFileSync(path.join(skillsDir, 'propellerhead', 'SKILL.md'), 'utf8');
+  const rootSkillBody = rootSkillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '');
+
+  assert.ok(agentsRaw.trimEnd().split(/\r?\n/).length <= 110, 'AGENTS.md must be <= 110 lines');
+  assert.ok(
+    rootSkillBody.trimEnd().split(/\r?\n/).length <= 110,
+    'skills/propellerhead/SKILL.md body must be <= 110 lines'
+  );
+  assert.strictEqual(
+    rootSkillBody.trim(),
+    agentsRaw.trim(),
+    'AGENTS.md and skills/propellerhead/SKILL.md body must remain byte-for-byte identical'
+  );
+});
+
+test('all files under skills/, agents/, rules/, and AGENTS.md are <= 24 KiB with zero inline dataset blobs or large CSV/JSON tables', () => {
+  const targets = [
+    path.join(ROOT, 'AGENTS.md'),
+    ...walkFiles(path.join(ROOT, 'skills')),
+    ...walkFiles(path.join(ROOT, 'agents')),
+    ...walkFiles(path.join(ROOT, 'rules')),
+  ];
+
+  assert.ok(targets.length >= 16, `Expected >= 16 context files, got ${targets.length}`);
+
+  for (const filePath of targets) {
+    const rel = path.relative(ROOT, filePath);
+    const stat = fs.lstatSync(filePath);
+    assert.strictEqual(stat.isFile(), true, `${rel} must be a regular file`);
+
+    const content = fs.readFileSync(filePath, 'utf8');
+    const byteLen = Buffer.byteLength(content, 'utf8');
+    assert.ok(
+      byteLen <= MAX_CONTEXT_FILE_BYTES,
+      `${rel} is ${byteLen} bytes, exceeding ${MAX_CONTEXT_FILE_BYTES} byte (24 KiB) ceiling`
+    );
+
+    if (rel !== 'AGENTS.md') {
+      const ext = path.extname(filePath).toLowerCase();
+      assert.strictEqual(
+        DATASET_EXTENSIONS.has(ext),
+        false,
+        `${rel} has forbidden dataset/blob extension "${ext}"`
+      );
+    }
+
+    const fenceRe = /```([^\r\n]*)\r?\n([\s\S]*?)```/g;
+    let fenceMatch;
+    while ((fenceMatch = fenceRe.exec(content)) !== null) {
+      const lang = (fenceMatch[1] || '').trim().toLowerCase();
+      const body = fenceMatch[2] || '';
+      const bodyBytes = Buffer.byteLength(body, 'utf8');
+      if (lang === 'json' || lang === 'jsonl' || lang === 'csv' || lang === 'tsv') {
+        assert.ok(
+          bodyBytes <= 2048,
+          `${rel} contains oversized ${lang} fenced block (${bodyBytes} bytes > 2048)`
+        );
+      }
+      assert.ok(
+        bodyBytes <= 4096,
+        `${rel} contains oversized fenced code block (${bodyBytes} bytes > 4096)`
+      );
+    }
+
+    const lines = content.split(/\r?\n/);
+    let csvRun = 0;
+    let mdTableRun = 0;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const isCsvLike =
+        trimmed.length > 0 &&
+        !trimmed.startsWith('#') &&
+        !trimmed.startsWith('>') &&
+        !trimmed.includes('http://') &&
+        !trimmed.includes('https://') &&
+        (trimmed.match(/,/g) || []).length >= 3;
+      csvRun = isCsvLike ? csvRun + 1 : 0;
+      assert.ok(csvRun < 10, `${rel} contains inline CSV-like block (>= 10 consecutive rows)`);
+
+      const isMdTableRow = /^\s*\|.*\|\s*$/.test(line);
+      mdTableRun = isMdTableRow ? mdTableRun + 1 : 0;
+      assert.ok(mdTableRun <= 30, `${rel} contains oversized Markdown table (> 30 rows)`);
+    }
+
+    const dataUriRe = /data:[^;\s]+;base64,[A-Za-z0-9+/=]+/g;
+    let dataMatch;
+    while ((dataMatch = dataUriRe.exec(content)) !== null) {
+      assert.ok(
+        Buffer.byteLength(dataMatch[0], 'utf8') <= 1024,
+        `${rel} contains inline base64 data payload > 1024 bytes`
+      );
+    }
+  }
+});
+
+test('standby hooks emit strictly 0 bytes on ordinary standalone prompts', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-standby-'));
+  try {
+    const env = makeStandaloneEnv(tmpHome);
+    const invocations = [
+      ['session-start.js', { session_id: 'ctx-standby-1', cwd: tmpHome, source: 'startup' }],
+      ['prompt.js', { session_id: 'ctx-standby-1', cwd: tmpHome, prompt: 'add pagination to the user list endpoint' }],
+      ['prompt.js', { session_id: 'ctx-standby-1', cwd: tmpHome, prompt: 'run a 5-whys post-mortem on the failing test outage' }],
+      ['subagent-start.js', { session_id: 'ctx-standby-1', cwd: tmpHome, agent_type: 'Explore' }],
+      ['subagent-start.js', { session_id: 'ctx-standby-1', cwd: tmpHome, agent_type: 'research' }],
+      ['subagent-start.js', { session_id: 'ctx-standby-1', cwd: tmpHome }],
+    ];
+
+    for (const [hookScript, payload] of invocations) {
+      const res = spawnSync(process.execPath, [path.join(ROOT, 'hooks', hookScript)], {
+        input: JSON.stringify(payload),
+        encoding: 'utf8',
+        env,
+        timeout: 8000,
+        shell: false,
+      });
+      assert.strictEqual(res.status, 0, `${hookScript} failed: ${res.stderr}`);
+      assert.strictEqual(
+        Buffer.byteLength(res.stdout || '', 'utf8'),
+        0,
+        `${hookScript} must emit 0 stdout bytes on standby (got: ${JSON.stringify(res.stdout)})`
+      );
+      assert.strictEqual(
+        Buffer.byteLength(res.stderr || '', 'utf8'),
+        0,
+        `${hookScript} must emit 0 stderr bytes on standby (got: ${JSON.stringify(res.stderr)})`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('crew-persona.json tooling paths are relative, repo-contained, and stripped from drop-in registry descriptors', () => {
+  const personaPath = path.join(ROOT, 'crew-persona.json');
+  const persona = JSON.parse(fs.readFileSync(personaPath, 'utf8'));
+  assert.ok(
+    persona.tooling && typeof persona.tooling === 'object' && !Array.isArray(persona.tooling),
+    'crew-persona.json must define a "tooling" plain object'
+  );
+
+  const realRoot = fs.realpathSync(ROOT);
+  for (const field of ['engine', 'toolInstaller']) {
+    const val = persona.tooling[field];
+    assert.strictEqual(typeof val, 'string', `tooling.${field} must be a string`);
+    assert.ok(val.trim().length > 0, `tooling.${field} must be non-empty`);
+    assert.strictEqual(/[\0\r\n]/.test(val), false, `tooling.${field} must not contain control chars`);
+    assert.strictEqual(path.isAbsolute(val), false, `tooling.${field} must not be absolute`);
+    assert.strictEqual(val.startsWith('/') || val.startsWith('\\'), false, `tooling.${field} must be relative`);
+    assert.strictEqual(/^[A-Za-z]:/.test(val), false, `tooling.${field} must not have drive prefix`);
+    assert.strictEqual(val.includes('://'), false, `tooling.${field} must not be a URL`);
+    assert.strictEqual(val.split(/[\\/]/).includes('..'), false, `tooling.${field} must not contain ".."`);
+
+    const resolved = path.resolve(ROOT, val);
+    const rel = path.relative(ROOT, resolved);
+    assert.ok(rel && !rel.startsWith('..') && !path.isAbsolute(rel), `tooling.${field} escaped repo root`);
+    assert.strictEqual(fs.existsSync(resolved), true, `tooling.${field} does not exist: ${val}`);
+    assert.strictEqual(fs.lstatSync(resolved).isFile(), true, `tooling.${field} must be a regular file: ${val}`);
+    const realTarget = fs.realpathSync(resolved);
+    assert.ok(
+      realTarget.startsWith(realRoot + path.sep),
+      `tooling.${field} realpath must remain inside repo root`
+    );
+  }
+
+  for (const listField of ['datasets', 'foundryBuiltins']) {
+    const arr = persona.tooling[listField];
+    assert.ok(Array.isArray(arr), `tooling.${listField} must be an array`);
+    for (const item of arr) {
+      assert.strictEqual(typeof item, 'string');
+      assert.ok(item.trim().length > 0 && !/[\0\r\n]/.test(item));
+    }
+  }
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-reg-'));
+  const badRoots = [];
+  try {
+    const crewDir = path.join(tmpHome, 'crew-cfg');
+    const reg = registerCrewPresence({
+      env: { HOME: tmpHome, USERPROFILE: tmpHome, CREW_CONFIG_DIR: crewDir },
+      dryRun: false,
+      rootDir: ROOT,
+    });
+    assert.strictEqual(reg.ok, true);
+    assert.strictEqual(fs.existsSync(reg.targetPath), true);
+
+    const dropIn = JSON.parse(fs.readFileSync(reg.targetPath, 'utf8'));
+    assert.strictEqual(dropIn.id, 'propellerhead');
+    assert.strictEqual(dropIn.version, persona.version);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'tooling'), false);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'installerTargets'), false);
+
+    // Fail-closed validation rejects traversal, absolute paths, and URLs in tooling metadata
+    for (const badEngine of ['../escape.js', '/abs/engine.js', 'https://example.com/engine.js']) {
+      const badRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-manifest-'));
+      badRoots.push(badRoot);
+      const badManifest = {
+        ...persona,
+        tooling: { ...persona.tooling, engine: badEngine },
+      };
+      fs.writeFileSync(path.join(badRoot, 'crew-persona.json'), JSON.stringify(badManifest, null, 2), 'utf8');
+      assert.throws(
+        () => loadAndValidatePersonaManifest(badRoot),
+        /(?:relative repo-contained path|forbidden secret, URL)/
+      );
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    for (const badRoot of badRoots) {
+      fs.rmSync(badRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('static security scan across engine/, lib/, scripts/, and hooks/ + Chrome/CDP keychain policy flags', () => {
+  const codeDirs = ['engine', 'lib', 'scripts', 'hooks'];
+  const cdpOrHeadlessRe =
+    /(?:--remote-debugging-port|--remote-debugging-pipe|--headless\b|\bpuppeteer\.launch\s*\(|\bchromium\.launch\s*\()/i;
+
+  for (const dirName of codeDirs) {
+    const files = walkFiles(path.join(ROOT, dirName));
+    assert.ok(files.length >= 1, `Expected >= 1 file in ${dirName}/`);
+    for (const filePath of files) {
+      const rel = path.relative(ROOT, filePath);
+      const src = fs.readFileSync(filePath, 'utf8');
+
+      assert.strictEqual(/\bMath\.random\s*\(/.test(src), false, `${rel} must not use Math.random()`);
+      assert.strictEqual(/\bshell\s*[:=]\s*(?:true|True)\b/.test(src), false, `${rel} must not use shell: true`);
+      assert.strictEqual(
+        /\b(?:curl|wget)\b[^\n|]*\|\s*(?:env\s+)?(?:ba|z|da|a|k)?sh\b/i.test(src),
+        false,
+        `${rel} must not pipe curl/wget to a shell`
+      );
+
+      if (cdpOrHeadlessRe.test(src)) {
+        assert.ok(
+          src.includes('--use-mock-keychain') && src.includes('--password-store=basic'),
+          `${rel} mentions headless/CDP launch flags and must enforce --use-mock-keychain and --password-store=basic`
+        );
+      }
+    }
+  }
+
+  assert.ok(REQUIRED_CHROME_FLAGS.includes('--use-mock-keychain'));
+  assert.ok(REQUIRED_CHROME_FLAGS.includes('--password-store=basic'));
+  assert.throws(() => assertSafeChromeLaunch('google-chrome', ['--headless']), /--use-mock-keychain/);
+  assert.throws(() => assertSafeChromeLaunch('chromium', ['--use-mock-keychain']), /--password-store=basic/);
+  assert.throws(
+    () => assertSafeChromeLaunch('chromium', ['--use-mock-keychain', '--password-store=gnome']),
+    /non-basic --password-store/
+  );
+  assert.throws(() => assertSafeChromeLaunch('node', ['--remote-debugging-port=9222']), /--use-mock-keychain/);
+  assert.doesNotThrow(() =>
+    assertSafeChromeLaunch('chromium', [
+      '--headless',
+      '--use-mock-keychain',
+      '--password-store=basic',
+      '--remote-debugging-port=9222',
+    ])
+  );
+});
+
+test('all 6 engine/ CLIs emit valid compact JSON <= 8192 UTF-8 bytes by default', () => {
+  const tmpCrew = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-engine-'));
+  try {
+    const env = { ...process.env, CREW_CONFIG_DIR: tmpCrew };
+    const cliInvocations = [
+      ['engine/arch-audit.js', '--git-coupling', '--json'],
+      ['engine/slice-verify.js', '--json'],
+      ['engine/diagram-lint.js', 'README.md', 'SPEC.md', '--no-cli', '--json'],
+      ['engine/postmortem-corpus.js', '--query', 'state-race', '--enclave', '--json'],
+      ['engine/variant-scan.js', '--symptom-traps', '--json'],
+      ['engine/observability-mcp.js', 'list', '--json'],
+    ];
+
+    for (const args of cliInvocations) {
+      const res = spawnSync(process.execPath, args, {
+        cwd: ROOT,
+        encoding: 'utf8',
+        env,
+        timeout: 20000,
+        shell: false,
+      });
+      assert.strictEqual(res.status, 0, `${args[0]} failed (exit ${res.status}): ${res.stderr}`);
+      const byteLen = Buffer.byteLength(res.stdout || '', 'utf8');
+      assert.ok(
+        byteLen > 0 && byteLen <= MAX_ENGINE_JSON_BYTES,
+        `${args[0]} stdout is ${byteLen} UTF-8 bytes (must be > 0 and <= ${MAX_ENGINE_JSON_BYTES})`
+      );
+      assert.doesNotThrow(
+        () => JSON.parse(res.stdout),
+        `${args[0]} stdout must be valid JSON`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpCrew, { recursive: true, force: true });
+  }
+});
