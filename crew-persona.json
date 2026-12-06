@@ -41,5 +41,11 @@
     "flag": "--harness",
     "format": "csv",
     "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  },
+  "tooling": {
+    "engine": "engine/arch-audit.js",
+    "toolInstaller": "scripts/install-tools.js",
+    "datasets": ["postmortems-danluu", "k8s-cloud-outages"],
+    "foundryBuiltins": []
   }
 }

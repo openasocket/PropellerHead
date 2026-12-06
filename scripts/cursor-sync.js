@@ -139,7 +139,7 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
 
   const items = syncItems.length > 0
     ? syncItems
-    : ['AGENTS.md', 'README.md', 'INSTALL.md', 'package.json', 'crew-persona.json', '.cursor-plugin', 'rules', 'skills', 'agents', 'hooks', 'lib', 'assets/badge.svg', 'assets/seal.svg', 'assets/favicon.ico'];
+    : ['AGENTS.md', 'README.md', 'INSTALL.md', 'package.json', 'crew-persona.json', '.cursor-plugin', 'rules', 'skills', 'agents', 'hooks', 'lib', 'engine', 'assets/badge.svg', 'assets/seal.svg', 'assets/favicon.ico'];
   for (const item of items) {
     const src = path.join(rootDir, item);
     if (!fs.existsSync(src)) continue;

@@ -149,6 +149,7 @@ test('Cursor sync installs plugin/skills/agents/rules, preserves sibling hooks i
   assert.strictEqual(live.detected, true);
   assert.strictEqual(live.status, 'synced');
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'propellerhead', '.cursor-plugin', 'plugin.json')), true);
+  assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'propellerhead', 'engine', 'arch-audit.js')), true);
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'rules', 'propellerhead.mdc')), true);
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'skills', 'propellerhead', 'SKILL.md')), true);
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'agents', 'propellerhead.md')), true);

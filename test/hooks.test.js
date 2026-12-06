@@ -944,6 +944,12 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
     format: 'csv',
     harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
   });
+  assert.deepStrictEqual(persona.tooling, {
+    engine: 'engine/arch-audit.js',
+    toolInstaller: 'scripts/install-tools.js',
+    datasets: ['postmortems-danluu', 'k8s-cloud-outages'],
+    foundryBuiltins: [],
+  });
 
   // (b) scripts/install-all.js dry-run writes NOTHING and logs registry target cleanly
   const installer = require('../scripts/install-all');
@@ -981,6 +987,7 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
   assert.strictEqual(writtenDesc.pipelinePriority, 30);
   assert.strictEqual(writtenDesc.wireEnvelope, '[PROPELLERHEAD-SPEC]');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(writtenDesc, 'installerTargets'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(writtenDesc, 'tooling'), false);
 
   const presRaw = fs.readFileSync(presPath, 'utf8');
   assert.ok(!presRaw.includes('\r'), 'presence.jsonl must be LF-only');

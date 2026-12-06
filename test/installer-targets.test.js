@@ -88,6 +88,7 @@ test('crew-persona.json declares installerTargets with all 9 supported harnesses
     format: 'csv',
     harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
   });
+  assert.ok(installer.SYNC_ITEMS.includes('engine'), 'SYNC_ITEMS must include engine');
 });
 
 test('CLI flag parsing accepts --harness/--harnesses variants, rejects invalid/empty values, and documents --harness in --help', () => {
@@ -194,6 +195,10 @@ test('CLI --harness claude targets ONLY claude, strips installerTargets from dro
       fs.existsSync(path.join(seeded.claudePlugins, 'marketplaces', 'propellerhead', 'crew-persona.json')),
       true
     );
+    assert.strictEqual(
+      fs.existsSync(path.join(seeded.claudePlugins, 'marketplaces', 'propellerhead', 'engine', 'arch-audit.js')),
+      true
+    );
 
     // Every unselected harness directory was left untouched
     assert.strictEqual(fs.readFileSync(seeded.codexConfig, 'utf8'), codexBefore);
@@ -209,16 +214,19 @@ test('CLI --harness claude targets ONLY claude, strips installerTargets from dro
     assert.strictEqual(fs.readFileSync(seeded.cursorHooks, 'utf8'), cursorBefore);
     assert.strictEqual(fs.existsSync(path.join(seeded.cursorRoot, 'plugins')), false);
 
-    // Drop-in descriptor exists and strips installerTargets for Rust #[serde(deny_unknown_fields)]
+    // Drop-in descriptor exists and strips installerTargets & tooling for Rust #[serde(deny_unknown_fields)]
     const dropInPath = path.join(crewDir, 'registry', 'personas', 'propellerhead.json');
     assert.strictEqual(fs.existsSync(dropInPath), true);
     const dropIn = JSON.parse(fs.readFileSync(dropInPath, 'utf8'));
     assert.strictEqual(dropIn.id, 'propellerhead');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'installerTargets'), false);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'tooling'), false);
 
-    // Repo crew-persona.json retains installerTargets intact
+    // Repo crew-persona.json retains installerTargets and tooling intact
     const repoManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'crew-persona.json'), 'utf8'));
     assert.ok(repoManifest.installerTargets && Array.isArray(repoManifest.installerTargets.harnesses));
+    assert.strictEqual(repoManifest.tooling && repoManifest.tooling.engine, 'engine/arch-audit.js');
+    assert.strictEqual(repoManifest.tooling && repoManifest.tooling.toolInstaller, 'scripts/install-tools.js');
 
     // Invalid --harness bogus fails closed with exit 1 and writes nothing
     const bogusEnv = makeIsoEnv(bogusHome, bogusCrew, tmpBin);
@@ -289,7 +297,9 @@ test('selective multi-harness targeting via --harnesses=pi,opencode and --harnes
     );
 
     assert.strictEqual(fs.existsSync(path.join(seeded.copilotRoot, 'plugins', 'propellerhead', 'crew-persona.json')), true);
+    assert.strictEqual(fs.existsSync(path.join(seeded.copilotRoot, 'plugins', 'propellerhead', 'engine', 'arch-audit.js')), true);
     assert.strictEqual(fs.existsSync(path.join(seeded.cursorRoot, 'plugins', 'propellerhead', '.cursor-plugin', 'plugin.json')), true);
+    assert.strictEqual(fs.existsSync(path.join(seeded.cursorRoot, 'plugins', 'propellerhead', 'engine', 'arch-audit.js')), true);
 
     // Unselected harnesses remain untouched
     assert.strictEqual(fs.readFileSync(seeded.codexConfig, 'utf8'), codexBefore);

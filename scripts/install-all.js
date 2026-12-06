@@ -135,6 +135,7 @@ const SYNC_ITEMS = [
   'skills',
   'hooks',
   'lib',
+  'engine',
   'assets/badge.svg',
   'assets/seal.svg',
   'assets/favicon.ico',
@@ -173,6 +174,42 @@ function getHomeDir(env = process.env) {
   return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
 }
 
+function validateOptionalToolingMetadata(tooling) {
+  if (!tooling || typeof tooling !== 'object' || Array.isArray(tooling)) {
+    throw new Error('Invalid crew-persona.json: "tooling" must be a JSON object');
+  }
+  for (const field of ['engine', 'toolInstaller']) {
+    if (tooling[field] === undefined) continue;
+    const val = tooling[field];
+    if (typeof val !== 'string' || !val.trim()) {
+      throw new Error(`Invalid crew-persona.json: "tooling.${field}" must be a non-empty relative path`);
+    }
+    if (
+      /[\0\r\n]/.test(val) ||
+      val.startsWith('/') ||
+      val.startsWith('\\') ||
+      val.includes('://') ||
+      /^[A-Za-z]:/.test(val) ||
+      val.split(/[\\/]/).includes('..')
+    ) {
+      throw new Error(`Invalid crew-persona.json: "tooling.${field}" must be a relative repo-contained path`);
+    }
+  }
+  for (const listField of ['datasets', 'foundryBuiltins']) {
+    if (tooling[listField] === undefined) continue;
+    const arr = tooling[listField];
+    if (!Array.isArray(arr)) {
+      throw new Error(`Invalid crew-persona.json: "tooling.${listField}" must be an array`);
+    }
+    for (let i = 0; i < arr.length; i += 1) {
+      const entry = arr[i];
+      if (typeof entry !== 'string' || !entry.trim() || /[\0\r\n]/.test(entry)) {
+        throw new Error(`Invalid crew-persona.json: "tooling.${listField}[${i}]" must be a clean non-empty string`);
+      }
+    }
+  }
+}
+
 function loadAndValidatePersonaManifest(rootDir = ROOT) {
   const manifestPath = path.join(rootDir, 'crew-persona.json');
   const raw = readRegularFileBounded(manifestPath, MAX_PERSONA_DESCRIPTOR_BYTES, 'crew-persona.json', rootDir);
@@ -183,6 +220,9 @@ function loadAndValidatePersonaManifest(rootDir = ROOT) {
   const check = validatePersonaDescriptor(parsed, raw);
   if (!check.ok) {
     throw new Error(`Invalid crew-persona.json: ${check.reason}`);
+  }
+  if (parsed.tooling !== undefined) {
+    validateOptionalToolingMetadata(parsed.tooling);
   }
   return { raw, manifest: parsed, normalized: check.descriptor };
 }
@@ -232,9 +272,10 @@ function registerCrewPresence(options = {}) {
   }
 
   // Atomic tmp + rename write of ONLY our own persona descriptor
-  // Strip installerTargets so Rust #[serde(deny_unknown_fields)] in registry_discovery.rs accepts the drop-in JSON.
+  // Strip installerTargets and tooling so Rust #[serde(deny_unknown_fields)] in registry_discovery.rs accepts the drop-in JSON.
   const dropInDescriptor = { ...manifest };
   delete dropInDescriptor.installerTargets;
+  delete dropInDescriptor.tooling;
   const serialized = JSON.stringify(dropInDescriptor, null, 2) + '\n';
   if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSONA_DESCRIPTOR_BYTES) {
     throw new Error(`Serialized descriptor exceeds ${MAX_PERSONA_DESCRIPTOR_BYTES} bytes`);
