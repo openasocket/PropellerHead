@@ -193,6 +193,16 @@
       "module": "scripts",
       "rule": "Installer and sync paths enforce nested symlink refusal, bounded O_NOFOLLOW reads, atomic O_EXCL writes with .tmp cleanup, strict multiline TOML/XML/cmd validation, fail-closed JSON isolation, opt-in --pull, POSIX X_OK/safe PATHEXT lookup, and 9-harness manifest/package parity.",
       "testFile": "test/hardening.test.js"
+    },
+    {
+      "id": "INV-08",
+      "module": "engine",
+      "rule": "Minimal context budget (<=140B skill descriptions, <=24KiB skill/agent/rule files, <=8KiB default engine JSON, 0B standby hooks) and safe local installer (shell:false, scrubbed env; test/install-tools.test.js).",
+      "testFile": "test/context-budget.test.js",
+      "testFiles": [
+        "test/context-budget.test.js",
+        "test/install-tools.test.js"
+      ]
     }
   ]
 }

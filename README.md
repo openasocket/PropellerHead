@@ -170,6 +170,23 @@ Reads `.neckbeard.json` (`load`, `boundaryLoad`, `boundaries`, `architecture.flo
 3. **Explicit Symptom-Trap Ban (`symptomTrapRejected`):** `sanitizeCausalChains()` and `checkPropellerheadJson()` reject any `causalChains` entry omitting `rootMechanism` or `symptomTrapRejected`.
 4. **Sibling Variant Sweep (`variantsFound`):** Computes the **Variant Multiplier** (`total variants immunized / post-mortems analyzed`) and locks permanent invariants (`INV-<NN>`) in `.propellerhead.json`.
 
+### On-Demand Local Analysis Engine (`engine/`), Tool Installer & Offline Datasets
+
+All `engine/` CLIs load **strictly on demand** (zero standby token cost) and share [`engine/compact.js`](engine/compact.js): deterministic `<= 8 KiB` (`8192` UTF-8 bytes) JSON compaction with atomic `--out` / `.local/` overflow artifacts, `shell: false` scrubbed child-process execution, and headless Chrome/CDP keychain policy (`--use-mock-keychain`, `--password-store=basic`).
+
+| CLI | Purpose & Key Flags |
+| :--- | :--- |
+| [`engine/arch-audit.js`](engine/arch-audit.js) (`npm run arch:audit`) | Tarjan SCC cycles, fan-in/fan-out hotspots & Martin instability, `.neckbeard.json` layer checks, `.propellerhead.json` slice coupling, and `--git-coupling` temporal co-change & `churn * fanIn` fragility (`rustygraphify-out/graph.json`, optional analyzers, pure-Node static fallback). |
+| [`engine/slice-verify.js`](engine/slice-verify.js) (`npm run slice:verify`) | Validates 6-field brief completeness, `.rainmaker.json` cutline, `CREW_PORT_BASE`/`CREW_DB_PATH`/`CREW_TMP_DIR` parallel worktree-isolation linting, `INV-LLM-07` bounds, and `--emit-flashmob` plan export. |
+| [`engine/diagram-lint.js`](engine/diagram-lint.js) | Deterministic Mermaid & D2 syntax validator, Markdown fenced-block extractor, and optional shell-free `d2` CLI checker (`--no-cli`). |
+| [`engine/postmortem-corpus.js`](engine/postmortem-corpus.js) | Queries SHA-256-verified offline failure datasets under `$CREW_CONFIG_DIR/datasets/` (`postmortems-danluu`, `k8s-cloud-outages`) with `--enclave` air-gapped isolation and compact built-in 9-class fallback (`builtin-propellerhead-v1`). |
+| [`engine/variant-scan.js`](engine/variant-scan.js) (`npm run variant:scan`) | `ast-grep` (`sg`) / pure-Node sibling-variant pattern sweeps, `.neckbeard.json` `architecture.flows` blast-radius scoping, and `--symptom-traps` static hazard detection. |
+| [`engine/observability-mcp.js`](engine/observability-mcp.js) | Read-only Sentry, OTel (Tempo/Jaeger), and Grafana Loki MCP recipes (`list`, `recipe`, `validate`, `fence`), **`INV-16` env-var-only auth** & `--enclave` fail-closed checks, `<untrusted_external_human_data source="...">` payload fencing (`<= 8 KiB` default / `16 KiB` hard cap), and timeline hint extraction. |
+
+- **Opt-In Local Tool Installer ([`scripts/install-tools.js`](scripts/install-tools.js)):** Strictly opt-in (`--check`, `--dry-run`, `--category <graph|rust|diagram|all>`, `--no-sudo`, `--json`; `npm run check:tools` / `npm run install:tools`). Uses `shell: false`, scrubbed child env, zero `curl | sh` / `wget | sh`, and native package managers.
+- **Crew Auto-Discovery (`"tooling"`):** [`crew-persona.json`](crew-persona.json) declares relative repo-contained `"tooling"` metadata (`engine/arch-audit.js`, `scripts/install-tools.js`, datasets); `scripts/install-all.js` validates paths fail-closed, strips `"tooling"` from `$CREW_CONFIG_DIR/registry/personas/propellerhead.json` drop-in descriptors, and syncs `engine/` across harnesses.
+- **Context-Budget Guardrail (`INV-08`):** Locked by [`test/context-budget.test.js`](test/context-budget.test.js) and [`test/install-tools.test.js`](test/install-tools.test.js) (`<= 140` B single-line skill descriptions, `<= 24 KiB` skill/agent/rule files, `0` bytes standby hooks, `<= 8 KiB` default engine JSON output).
+
 ---
 
 ## 3. Included Skills, Subagents, Commands & Guard Modes
@@ -418,7 +435,7 @@ PropellerHead Decomposition & Post-Mortem Analysis Gain (Decomp Danny (Daniel))
   Pre-Mortem Hazards     : 4 modeled & mitigated
   Post-Mortem Chains     : 3 root cause(s) proven · 3 downstream symptom trap(s) blocked
   Variant Multiplier     : 12 sibling variant(s) immunized (4.00x per post-mortem)
-  Permanent Invariants   : 7 structural invariant(s) locked
+  Permanent Invariants   : 8 structural invariant(s) locked
   PreToolUse Guard       : 84 block(s) recorded
 ```
 
@@ -477,7 +494,7 @@ node scripts/install-all.js --dry-run --json
 npm pack --dry-run
 ```
 
-- **Zero external dependencies, Node `>= 18`:** **`57` tests across `8` test files** ([`test/activation.test.js`](test/activation.test.js), [`test/antigravity-mode.test.js`](test/antigravity-mode.test.js), [`test/cursor.test.js`](test/cursor.test.js), [`test/graph-nav.test.js`](test/graph-nav.test.js), [`test/hardening.test.js`](test/hardening.test.js), [`test/hooks.test.js`](test/hooks.test.js), [`test/installer-targets.test.js`](test/installer-targets.test.js), [`test/portable.test.js`](test/portable.test.js)).
+- **Zero external dependencies, Node `>= 18`:** **`116` tests across `16` test files** ([`test/activation.test.js`](test/activation.test.js), [`test/antigravity-mode.test.js`](test/antigravity-mode.test.js), [`test/arch-audit.test.js`](test/arch-audit.test.js), [`test/context-budget.test.js`](test/context-budget.test.js), [`test/cursor.test.js`](test/cursor.test.js), [`test/diagram-lint.test.js`](test/diagram-lint.test.js), [`test/graph-nav.test.js`](test/graph-nav.test.js), [`test/hardening.test.js`](test/hardening.test.js), [`test/hooks.test.js`](test/hooks.test.js), [`test/install-tools.test.js`](test/install-tools.test.js), [`test/installer-targets.test.js`](test/installer-targets.test.js), [`test/observability-mcp.test.js`](test/observability-mcp.test.js), [`test/portable.test.js`](test/portable.test.js), [`test/postmortem-corpus.test.js`](test/postmortem-corpus.test.js), [`test/slice-verify.test.js`](test/slice-verify.test.js), [`test/variant-scan.test.js`](test/variant-scan.test.js)).
 - **Cross-platform CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs `npm test`, `node scripts/install-all.js --dry-run --json`, and `npm pack --dry-run` on `ubuntu-latest`, `macos-latest`, and `windows-latest` with `permissions: contents: read`.
 - **Filesystem Safety (`lib/fs-safe.js`):** Refuses symlinked targets, ancestors, and source/destination trees; enforces bounded `O_NOFOLLOW` reads, strict plain-object JSON parsing, atomic `O_EXCL` + `fsync` + `rename` writes with `.tmp` cleanup, and per-harness corrupt-config fault isolation.
 

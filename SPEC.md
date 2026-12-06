@@ -18,7 +18,7 @@ PropellerHead/
 ├── LICENSE                             # MIT License
 ├── README.md                           # 8-section documentation, dual-adaptive hero/badges/seals, gates & FAQ
 ├── SPEC.md                             # This engineering specification
-├── crew-persona.json                   # §4.5 self-describing drop-in persona descriptor + 9-harness installerTargets
+├── crew-persona.json                   # §4.5 self-describing drop-in persona descriptor + 9-harness installerTargets + relative "tooling" auto-discovery metadata
 ├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.1.10", bin: propellerhead-sync)
 ├── plugin.json                         # Root plugin manifest (Antigravity / Grok; no hooks key)
 ├── gemini-extension.json               # Gemini CLI manifest (contextFileName: "AGENTS.md")
@@ -56,6 +56,14 @@ PropellerHead/
 │   ├── seal.png / seal-light.png / seal-dark.png
 │   ├── seal-dani.png / seal-dani-light.png / seal-dani-dark.png
 │   └── seal.svg                        # Standalone SVG verification seal (380x182, viewBox 0 0 660 316)
+├── engine/
+│   ├── compact.js                      # <= 8 KiB JSON compaction, atomic --out/.local/ overflow, scrubbed shell-free runner, CDP flags
+│   ├── arch-audit.js                   # Tarjan SCCs, fan-in/fan-out instability, layer checks, slice coupling & --git-coupling
+│   ├── slice-verify.js                 # 6-field brief, RainMaker cutline, worktree isolation, INV-LLM-07 & --emit-flashmob verifier
+│   ├── diagram-lint.js                 # Mermaid & D2 syntax validator, Markdown extractor, optional shell-free d2 CLI check
+│   ├── postmortem-corpus.js            # Offline SHA-256 dataset query engine ($CREW_CONFIG_DIR/datasets/) & --enclave fallback
+│   ├── variant-scan.js                 # Sibling-variant pattern/regex sweeps (ast-grep / pure-Node) & --symptom-traps scanner
+│   └── observability-mcp.js            # Read-only Sentry/OTel/Loki recipes, INV-16 env-var-only auth & <untrusted_external_human_data> fencing
 ├── lib/
 │   └── fs-safe.js                      # Symlink-refusal, bounded O_NOFOLLOW reads, strict JSON parse, atomic O_EXCL writes, safe copies
 ├── pi-extension/
@@ -98,6 +106,7 @@ PropellerHead/
 │   └── subagent-start.js               # Injects active slice contract, invariants & context (skips utility/sibling subagents)
 ├── scripts/
 │   ├── install-all.js                  # 1-command cross-platform installer/updater across all 9 agent harnesses + Crew registry
+│   ├── install-tools.js                # Strictly opt-in cross-platform installer (--check, --dry-run, --category, --no-sudo, --json)
 │   ├── antigravity-mode.js             # Reversible Antigravity 1x skills vs. 4x custom agents mode + GEMINI.md fenced rule block
 │   ├── codex-config.js                 # Legacy Codex [features].multi_agent migration via Codex app-server
 │   ├── cursor-sync.js                  # Cursor plugin/skills/agents/rules sync + idempotent hooks.json merge
@@ -105,12 +114,20 @@ PropellerHead/
 └── test/
     ├── activation.test.js              # Standalone standby default, one-shot, /crew on|off, disable-model-invocation
     ├── antigravity-mode.test.js        # Antigravity 1x/4x flag parsing, dry-run, round-trip, symlink fail-closed, manifest sync
+    ├── arch-audit.test.js              # Tarjan SCCs, hotspots, instability, layer/slice coupling, --git-coupling, <= 8 KiB cap
+    ├── context-budget.test.js          # <= 140B skill desc, <= 24 KiB context files, 0B standby hooks, tooling discovery, static security, <= 8 KiB CLIs
     ├── cursor.test.js                  # Cursor manifests, cursor-adapter.js exit-2 deny, Cursor sync & peer detection
+    ├── diagram-lint.test.js            # Mermaid/D2 validation, Markdown extraction, optional d2 CLI, <= 8 KiB cap
     ├── graph-nav.test.js               # <=4-line lazy-load contract, tri-state tooling flags, ST_DISABLED=1 opt-out, .gitignore
     ├── hardening.test.js               # Symlink refusal, multiline TOML, SVG XML, Windows cmd, corrupt JSON isolation, opt-in --pull
     ├── hooks.test.js                   # DAG disjointness, 6-field brief, 13-persona & N-persona registry, 3-Tier Memory, fail-closed guards
-    ├── installer-targets.test.js       # crew-persona.json 9-harness installerTargets, --harness/--harnesses filtering
-    └── portable.test.js                # Manifest parity, AGENTS.md === skills/propellerhead/SKILL.md, zero local paths
+    ├── install-tools.test.js           # --check/--dry-run/--category/--no-sudo/--json, shell: false, scrubbed env, zero curl|sh
+    ├── installer-targets.test.js       # crew-persona.json 9-harness installerTargets & tooling, --harness/--harnesses filtering
+    ├── observability-mcp.test.js       # Sentry/OTel/Loki recipes, INV-16 env-var-only auth, <untrusted_external_human_data> fencing, enclave block
+    ├── portable.test.js                # Manifest parity, AGENTS.md === skills/propellerhead/SKILL.md, zero local paths
+    ├── postmortem-corpus.test.js       # SHA-256 dataset verification, enclave isolation, built-in 9-class fallback, <= 8 KiB cap
+    ├── slice-verify.test.js            # 6-field brief, cutline, worktree isolation, INV-LLM-07, --emit-flashmob schema, <= 8 KiB cap
+    └── variant-scan.test.js            # ast-grep / pure-Node variant sweeps, flow blast radius, --symptom-traps, ReDoS & <= 8 KiB guards
 ```
 
 ---
@@ -162,13 +179,28 @@ PropellerHead/
 - `lib/fs-safe.js`: symlink refusal across targets, trees, and ancestors; bounded `O_NOFOLLOW` regular file reads; strict plain-object JSON parsing; atomic `O_EXCL` + `fsync` + `rename` writes with `.tmp` cleanup; regular-file tree/file copies.
 - `scripts/install-all.js` (+ `antigravity-mode.js`, `codex-config.js`, `cursor-sync.js`): 9-harness sync, selective `--harness`/`--harnesses`, default Antigravity 1x `skills` mode, default `--no-pull` (opt-in `--pull` on clean `main` with `origin`), default duplicate skill pruning (`--mirror-skills` opt-in), and per-harness fault isolation.
 
+### 3.9 On-Demand Analysis Engine, Tooling Discovery, Offline Datasets & Observability Fencing
+- **`engine/compact.js`:** Deterministic `<= 8 KiB` (`8192` UTF-8 bytes) JSON compaction with progressive list truncation and `{ truncated, omitted, fullReportPath }`, atomic `writeAtomicNoFollow` overflow artifacts under `.local/` or `--out`, `scrubChildEnv` + `runSafeCli` (`shell: false`, strict `argv` arrays), and Chrome/CDP launch validation requiring `--use-mock-keychain` and `--password-store=basic`.
+- **On-Demand `engine/` CLIs:**
+  - `engine/arch-audit.js`: consumes `rustygraphify-out/graph.json`, optional shell-free CLI analyzers, bounded `--git-coupling` history, and pure-Node static fallback for Tarjan SCCs, fan-in/fan-out instability, layer violations, and slice coupling.
+  - `engine/slice-verify.js`: composes `validateDagSlices`, `.rainmaker.json` cutline checks, parallel worktree-isolation linting (`CREW_PORT_BASE`, `CREW_DB_PATH`, `CREW_TMP_DIR`), `INV-LLM-07` bounds, and `--emit-flashmob` schema export.
+  - `engine/diagram-lint.js`: validates Mermaid and D2 syntax, extracts Markdown fenced blocks, and supports optional shell-free `d2` CLI checks (`--no-cli`).
+  - `engine/postmortem-corpus.js`: queries SHA-256-verified offline datasets under `$CREW_CONFIG_DIR/datasets/` (`postmortems-danluu`, `k8s-cloud-outages`) with `O_NOFOLLOW` containment, `--enclave` air-gapped mode, and compact built-in 9-class fallback (`builtin-propellerhead-v1`).
+  - `engine/variant-scan.js`: executes `ast-grep` (`sg`) via `runSafeCli` or pure-Node fallback for sibling-variant sweeps, `.neckbeard.json` flow scoping, and `--symptom-traps` static checks.
+  - `engine/observability-mcp.js`: serves read-only `sentry`, `otel`, and `loki` MCP recipes (`list`, `recipe`, `validate`, `fence`), enforces **`INV-16` env-var-only auth** and fail-closed `--enclave` denial, wraps external payloads in `<untrusted_external_human_data source="...">` (`<= 8 KiB` default / `16 KiB` hard cap), and extracts $T_0 \rightarrow \text{divergence} \rightarrow \text{symptom}$ timeline hints.
+- **`scripts/install-tools.js` & `crew-persona.json` `"tooling"` Discovery:**
+  - `scripts/install-tools.js` provides strictly opt-in installation of 7 local tools (`dependency-cruiser`, `madge`, `rustygraphify`, `ast-grep`, `cargo-modules`, `cargo-bloat`, `d2`) with `--check`, `--dry-run`, `--category`, `--no-sudo`, and `--json` using `shell: false`, scrubbed child env, and zero `curl | sh` / `wget | sh`.
+  - `crew-persona.json` declares relative repo-contained `"tooling"` metadata (`engine/arch-audit.js`, `scripts/install-tools.js`, `datasets`, `foundryBuiltins`); `scripts/install-all.js` validates paths fail-closed, strips `"tooling"` alongside `"installerTargets"` in `registerCrewPresence()`, and syncs `engine/` in both `SYNC_ITEMS` and `scripts/cursor-sync.js`.
+- **Context-Budget Guardrail (`INV-08`):** Branch skills wire minimal 4-line on-demand CLI pointers while keeping all `skills/*/SKILL.md` single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, `allow_implicit_invocation: false`, `skills/`/`agents/`/`rules/`/`AGENTS.md` files `<= 24 KiB` with zero inline datasets, standby hooks at `0` bytes, and all 6 default `engine/` CLI JSON outputs `<= 8192` UTF-8 bytes.
+
 ---
 
 ## 4. Verification & Acceptance Criteria
 
-1. `npm test` runs `node --test test/*.test.js` (`57` tests across `8` test files) with zero external dependencies on Node `>= 18` and 100% pass rate.
+1. `npm test` runs `node --test test/*.test.js` (`116` tests across `16` test files) with zero external dependencies on Node `>= 18` and 100% pass rate.
 2. `AGENTS.md` and `skills/propellerhead/SKILL.md` body after YAML frontmatter are byte-for-byte identical (`<= 110` lines), with `## Graph Navigation & SlopTimize` `<= 4` lines, and solo empty `hooks/session-start.js` context `<= 1100` tokens.
 3. All `skills/*/SKILL.md` declare `disable-model-invocation: true`, and all `skills/*/agents/openai.yaml` declare `allow_implicit_invocation: false`.
 4. Zero local user paths (`/Users/...`, `/home/...`) or local workspace names in any tracked file.
 5. `node scripts/install-all.js --dry-run --json` and `npm pack --dry-run` succeed cleanly in CI across Ubuntu, macOS, and Windows.
 6. Persona, agent, and rule instructions (`AGENTS.md`, `skills/propellerhead/SKILL.md`, `agents/propellerhead.md`, `.github/copilot-instructions.md`, `rules/propellerhead.mdc`) enforce structured bulleted commit bodies + single-line `Crew:` trailers and explicit written Markdown release notes via `gh release create --notes`/`--notes-file` (never bare `--generate-notes`).
+7. `INV-08` context-budget & safe local installer invariants hold: `test/context-budget.test.js` and `test/install-tools.test.js` pass, `node scripts/install-tools.js --check --json` and `node scripts/install-tools.js --dry-run --json` succeed cleanly, and all 6 `engine/` CLIs emit valid compact JSON `<= 8192` UTF-8 bytes by default.

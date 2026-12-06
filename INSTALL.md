@@ -90,10 +90,37 @@ node scripts/install-all.js --dry-run --json
 | Pi / Oh My Pi | `pi` | `~/.pi/agent/extensions/` (via `pi install` / `omp install`) | Uses `./pi-extension/index.js` |
 | OpenCode / Kilo Code | `opencode` | `~/.config/opencode/plugins/propellerhead.mjs` | Single-file ESM plugin entry |
 | Cursor | `cursor` | `~/.cursor/plugins/propellerhead/`, `~/.cursor/skills/`, `~/.cursor/agents/`, `~/.cursor/rules/`, `~/.cursor/hooks.json` | Honors `$CURSOR_CONFIG_DIR`; idempotent hook merge via `scripts/cursor-sync.js` |
-| **Crew Registry** | `crew` | `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`, `$CREW_CONFIG_DIR/registry/presence.jsonl` | Strips `installerTargets` from drop-in JSON; defaults `$CREW_CONFIG_DIR` to `~/.config/crew` |
+| **Crew Registry** | `crew` | `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`, `$CREW_CONFIG_DIR/registry/presence.jsonl` | Strips `installerTargets` and `tooling` from drop-in JSON (for Rust `#[serde(deny_unknown_fields)]` compatibility); defaults `$CREW_CONFIG_DIR` to `~/.config/crew` |
 | **Standalone Config** | `config` | `$XDG_CONFIG_HOME/propellerhead/config.json` | Defaults `$XDG_CONFIG_HOME` to `~/.config` (`~/.config/propellerhead/config.json`) |
+
+Both `scripts/install-all.js` (`SYNC_ITEMS`) and `scripts/cursor-sync.js` sync `engine/` alongside `hooks/`, `lib/`, and `skills/`.
 
 ## Filesystem & Config Safety (`lib/fs-safe.js`)
 
 - **Regular file copies only:** Creates zero symlinks; refuses any symlinked target, nested symlink in source/destination trees, or symlinked ancestor directory (`lstatSync` + `O_NOFOLLOW`).
 - **Atomic writes & isolation:** Uses exclusive temp writes (`O_CREAT | O_EXCL | O_NOFOLLOW`) + `fsync` + `rename` with temp cleanup on failure, bounded file reads, and per-harness fault isolation so corrupt JSON or TOML in one harness never blocks other harnesses or mutates the corrupt file.
+
+## Optional Local CLI Tooling Installer (`scripts/install-tools.js`)
+
+PropellerHead **never** silently installs third-party tools during agent runs. Installing optional local analyzers is strictly opt-in:
+
+```bash
+node scripts/install-tools.js --check --json
+node scripts/install-tools.js --dry-run --json
+# or via package.json scripts:
+npm run check:tools
+npm run install:tools -- --category graph
+```
+
+- **Supported tools (7) by category:**
+  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `rustygraphify`, `ast-grep` (`sg`)
+  - `rust`: `cargo-modules`, `cargo-bloat`
+  - `diagram`: `d2`
+- **CLI flags:** `--check` / `--list` (installed vs. missing status), `--dry-run` (preview install plan without mutating the system), `--category <graph|rust|diagram|all>`, `--tools <id[,id...]>`, `--platform <darwin|linux|win32>` (dry-run target override), `--no-sudo` (skip Linux root package managers and use user-space managers only), `--fail-fast`, `--json`.
+- **Safety invariants:** Executes native package managers (`brew`, `apt-get`, `dnf`, `pacman`, `winget`, `choco`, `scoop`, `npm`, `cargo`) using `shell: false` with strict `argv` arrays, scrubbed child environments, zero `curl | sh` or `wget | sh` pipes, and zero `Math.random()`.
+
+## Crew Auto-Discovery (`"tooling"`), Offline Datasets & Observability Fencing
+
+- **`crew-persona.json` `"tooling"` discovery:** Declares strictly relative, repo-contained paths (`"engine": "engine/arch-audit.js"`, `"toolInstaller": "scripts/install-tools.js"`, `"datasets": ["postmortems-danluu", "k8s-cloud-outages"]`, `"foundryBuiltins": []`). `scripts/install-all.js` validates these paths fail-closed (rejecting traversal, absolute paths, and URLs) while stripping `tooling` and `installerTargets` from `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`.
+- **Offline SHA-256 datasets (`$CREW_CONFIG_DIR/datasets/`):** `engine/postmortem-corpus.js` queries SHA-256-verified offline corpora (`postmortems-danluu`, `k8s-cloud-outages`, synced via `crew datasets sync`) with `O_NOFOLLOW` containment, `--enclave` air-gapped operation, and a compact built-in 9-class fallback (`builtin-propellerhead-v1`).
+- **Read-only observability fencing (`engine/observability-mcp.js`):** Provides read-only `sentry`, `otel`, and `loki` MCP recipes enforcing **`INV-16` env-var-only auth** (`SENTRY_AUTH_TOKEN`, `OTEL_TRACE_ENDPOINT`, `LOKI_URL`, plus optional scope/host/header env vars; zero inline credentials), `<untrusted_external_human_data source="...">` payload fencing (`<= 8 KiB` default / `16 KiB` hard cap), and fail-closed `--enclave` denial.
