@@ -69,7 +69,7 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
-          <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+          <img src="assets/seal.png" width="210" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
         </picture>
       </td>
       <td align="center">
@@ -85,7 +85,7 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
-          <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+          <img src="assets/seal-dani.png" width="210" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
         </picture>
       </td>
     </tr>
@@ -527,7 +527,7 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
 | **Widescreen Hero** | [`assets/hero-light.png`](assets/hero-light.png), [`assets/hero.png`](assets/hero.png), [`assets/hero.jpg`](assets/hero.jpg) | [`assets/hero-dark.png`](assets/hero-dark.png) | `1760×920` (`2× Retina` at `880×460`) |
 | **Character Logos (Danny / Dani)** | [`assets/logo.png`](assets/logo.png), [`assets/logo-dani.png`](assets/logo-dani.png) | [`assets/logo-dark.png`](assets/logo-dark.png), [`assets/logo-dani-dark.png`](assets/logo-dani-dark.png) | `880×880` (`HiDPI` at `220×220` / `180×180`) |
 | **Verified Pill Badges** | [`assets/badge.png`](assets/badge.png), [`assets/badge-light.png`](assets/badge-light.png), [`assets/badge-dani.png`](assets/badge-dani.png), [`assets/badge-dani-light.png`](assets/badge-dani-light.png), [`assets/badge.svg`](assets/badge.svg) | [`assets/badge-dark.png`](assets/badge-dark.png), [`assets/badge-dani-dark.png`](assets/badge-dani-dark.png) | `936×56` (`2× Retina` at `468×28`; SVG `width="468" height="28" viewBox="0 0 936 56"`) |
-| **Attestation Seals** | [`assets/seal.png`](assets/seal.png), [`assets/seal-light.png`](assets/seal-light.png), [`assets/seal-dani.png`](assets/seal-dani.png), [`assets/seal-dani-light.png`](assets/seal-dani-light.png), [`assets/seal.svg`](assets/seal.svg) | [`assets/seal-dark.png`](assets/seal-dark.png), [`assets/seal-dani-dark.png`](assets/seal-dani-dark.png) | `660×316` (`HiDPI` at `380×182`; SVG `width="380" height="182" viewBox="0 0 660 316"`) |
+| **Attestation Seals** | [`assets/seal-light.png`](assets/seal-light.png), [`assets/seal-light.svg`](assets/seal-light.svg), [`assets/seal-dani-light.png`](assets/seal-dani-light.png), [`assets/seal-dani-light.svg`](assets/seal-dani-light.svg) | [`assets/seal.png`](assets/seal.png), [`assets/seal-dark.png`](assets/seal-dark.png), [`assets/seal.svg`](assets/seal.svg), [`assets/seal-dark.svg`](assets/seal-dark.svg), [`assets/seal-dani.png`](assets/seal-dani.png), [`assets/seal-dani-dark.png`](assets/seal-dani-dark.png), [`assets/seal-dani.svg`](assets/seal-dani.svg), [`assets/seal-dani-dark.svg`](assets/seal-dani-dark.svg) | `512×512` serrated tax-stamp medallion (`2×` supersampled; SVG `width="512" height="512" viewBox="0 0 512 512"`) |
 | **App Icons & Favicon** | [`assets/app-icon.png`](assets/app-icon.png), [`assets/icon-512.png`](assets/icon-512.png), [`assets/icon-256.png`](assets/icon-256.png), [`assets/icon-128.png`](assets/icon-128.png), [`assets/icon-64.png`](assets/icon-64.png), [`assets/icon-32.png`](assets/icon-32.png), [`assets/icon-16.png`](assets/icon-16.png), [`assets/apple-touch-icon.png`](assets/apple-touch-icon.png), [`assets/favicon.ico`](assets/favicon.ico) | — | `512×512`, `256×256`, `128×128`, `64×64`, `32×32`, `16×16`; `apple-touch-icon.png` `180×180`; `favicon.ico` `16/32/48/64`px |
 
 ### The PropellerHead Badge & Seal of Survival
@@ -549,13 +549,13 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
-    <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
+    <img src="assets/seal.png" width="220" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
   </picture>
   &nbsp;&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
-    <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
+    <img src="assets/seal-dani.png" width="220" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
   </picture>
 </p>
 
@@ -585,7 +585,7 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
       <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
-      <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed">
+      <img src="assets/seal.png" width="220" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed">
     </picture>
   </a>
 </p>

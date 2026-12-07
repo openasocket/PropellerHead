@@ -8,6 +8,7 @@ Hero Banners, GitHub Repo Pill Badges, and Verification Seals in both:
 """
 
 import base64
+import math
 import os
 import sys
 import xml.etree.ElementTree as ET
@@ -435,114 +436,230 @@ def render_repo_badge(sticker_rgba, clean_rgba=None, variant=1, theme="dark"):
     return img
 
 
-def render_repo_seal(sticker_rgba, clean_rgba=None, variant=1, theme="dark"):
+def load_seal_bold_mono_font(size):
+    """Loads a bold monospace font for seal pills with Menlo Bold index support."""
+    candidates = [
+        ("/System/Library/Fonts/Menlo.ttc", 1),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 0),
+        ("/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf", 0),
+        ("/usr/share/fonts/liberation-mono/LiberationMono-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf", 0),
+        ("C:\\Windows\\Fonts\\consolab.ttf", 0),
+        ("/System/Library/Fonts/Supplemental/Courier New Bold.ttf", 0),
+        ("/Library/Fonts/Courier New Bold.ttf", 0),
+    ]
+    for path, idx in candidates:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size, index=idx)
+            except (OSError, TypeError):
+                try:
+                    return ImageFont.truetype(path, size)
+                except OSError:
+                    continue
+    return load_mono_font(size, bold=True)
+
+
+def _star4_points(cx, cy, r_outer, r_inner):
+    pts = []
+    for i in range(8):
+        ang = -math.pi / 2 + i * (math.pi / 4)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _rosette_points(cx, cy, r_outer, notches, tooth_depth):
+    pts = []
+    total = notches * 2
+    r_inner = r_outer - tooth_depth
+    for i in range(total):
+        ang = -math.pi / 2 + i * (2 * math.pi / total)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def render_repo_seal(sticker_rgba, clean_rgba=None, variant=1, theme="dark", persona_label="DECOMP DANNY"):
     """
-    Renders the Decomposed & Verified with PropellerHead verification seal card (660x316)
-    in Architectural Blueprint Cyan/Cobalt/Amber palette for both CAD Engineering Dark
-    and Drafting Vellum Light.
+    Renders the canonical 512x512 serrated tax-stamp verification medallion (2x supersampled)
+    with transparent outer background, 36 serrated teeth, 6 non-clipped perimeter stars,
+    monochrome comic-ink die-cut portrait alpha-composited over themed surface, top identity
+    pill, and bottom verification ribbon with geometric vector checkmark + 4-point star.
     """
-    W, H = 660, 316
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img, "RGBA")
+    S = 2
+    W = H = 512 * S
+    cx = cy = 256 * S
     is_light = theme == "light"
 
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
     if is_light:
-        bg_card = (246, 249, 253, 255)
-        bg_inner = (239, 245, 252, 255)
-        outer_stroke = (2, 132, 199, 255)
-        inner_stroke = (217, 119, 6, 130)
-        header_bg = (224, 238, 252, 255)
-        header_col = (3, 105, 161, 255)
-        dot_col = (217, 119, 6, 255)
-        head_col = (12, 24, 44, 255)
-        body_col = (30, 41, 59, 255)
-        pill_bg = (254, 243, 199, 255)
-        pill_stroke = (217, 119, 6, 235)
-        pill_col = (180, 83, 9, 255)
-        foot_brand = (3, 105, 161, 255)
-        foot_sub = (71, 85, 105, 255)
-        grid_col = (229, 238, 249, 255)
+        ground = (245, 248, 252, 255)      # #F5F8FC Drafting Vellum Light
+        surface = (233, 241, 250, 255)     # #E9F1FA Cyanotype Surface
+        ink = (12, 24, 44, 255)            # #0C182C Blueprint Ink
+        accent = (2, 132, 199, 255)        # #0284C7 Blueprint Cobalt
+        accent2 = (217, 119, 6, 255)       # #D97706 Drafting Amber
+        ribbon_fill = (3, 105, 161, 255)   # #0369A1 Deep Blueprint Blue (WCAG AA >= 5.9:1 w/ #FFF)
+        rim_outline = (12, 24, 44, 64)
     else:
-        bg_card = (8, 17, 29, 255)
-        bg_inner = (11, 23, 39, 255)
-        outer_stroke = (56, 189, 248, 255)
-        inner_stroke = (245, 158, 11, 120)
-        header_bg = (16, 34, 56, 255)
-        header_col = (56, 189, 248, 255)
-        dot_col = (245, 158, 11, 255)
-        head_col = (240, 246, 252, 255)
-        body_col = (196, 212, 228, 255)
-        pill_bg = (24, 28, 18, 255)
-        pill_stroke = (245, 158, 11, 235)
-        pill_col = (245, 158, 11, 255)
-        foot_brand = (56, 189, 248, 255)
-        foot_sub = (132, 152, 174, 255)
-        grid_col = (16, 31, 51, 255)
+        ground = (8, 17, 29, 255)          # #08111D CAD Engineering Dark
+        surface = (13, 28, 48, 255)        # #0D1C30 Blueprint Navy Surface
+        ink = (240, 246, 252, 255)         # #F0F6FC Drafting Cream
+        accent = (56, 189, 248, 255)       # #38BDF8 Blueprint Cyan
+        accent2 = (245, 158, 11, 255)      # #F59E0B Signal Amber
+        ribbon_fill = (3, 105, 161, 255)   # #0369A1 Deep Blueprint Blue (WCAG AA >= 5.9:1 w/ #FFF)
+        rim_outline = (240, 246, 252, 55)
 
-    if variant == 1:
-        headline = "SYSTEMS-DECOMPOSER VERIFIED"
-        bullets = [
-            "✓ Clean Module Boundaries: isolated slices, 0 tangled files",
-            "✓ Failure-Tested Design: race, load & crash paths guarded",
-            "✓ Root-Cause Fixed: solved at the source, 0 symptom patches",
-            "✓ Repo-Wide Cleared: sibling bug variants swept & locked",
-        ]
-        pill_text = "VERIFIED: CLEAN BOUNDARIES · FAILURE-TESTED · ROOT-FIXED"
-        footer_text = "· Every change sliced clean; every failure fixed at the root"
-    elif variant == 2:
-        headline = "ARCHITECTURE & POST-MORTEM VERIFIED"
-        bullets = [
-            "✓ Modular Codebase: single-owner slices, 0 merge collisions",
-            "✓ Stress-Tested Upfront: edge & concurrency hazards guarded",
-            "✓ Zero Symptom Patches: true root fixes, 0 masked crashes",
-            "✓ Regression Locked: permanent invariants backed by tests",
-        ]
-        pill_text = "VERIFIED: MODULAR · STRESS-TESTED · 0 SYMPTOM PATCHES"
-        footer_text = "· No monolith diffs. No band-aid patches. Verified at the root."
+    # 1. Outer 36-tooth serrated tax-stamp rosette
+    rosette = _rosette_points(cx, cy, 238 * S, 36, 16 * S)
+    draw.polygon(rosette, fill=accent)
+
+    # 2. Inner verification ring band
+    r_band = 210 * S
+    draw.ellipse([cx - r_band, cy - r_band, cx + r_band, cy + r_band], fill=ground)
+
+    r_ring1 = 203 * S
+    draw.ellipse([cx - r_ring1, cy - r_ring1, cx + r_ring1, cy + r_ring1], outline=accent2, width=5 * S)
+
+    r_ring2 = 182 * S
+    draw.ellipse([cx - r_ring2, cy - r_ring2, cx + r_ring2, cy + r_ring2], outline=accent, width=int(2.5 * S))
+
+    # 3. 6 perimeter 4-point stars along open left/right ring arcs (2, 3, 4, 8, 9, 10 o'clock)
+    for i in (0, 1, 5, 6, 7, 11):
+        ang = i * (2 * math.pi / 12)
+        sx = cx + math.cos(ang) * (192.5 * S)
+        sy = cy + math.sin(ang) * (192.5 * S)
+        star_col = accent2 if i in (0, 6) else accent
+        draw.polygon(_star4_points(sx, sy, 8.0 * S, 2.8 * S), fill=star_col)
+
+    # 4. Centerpiece circular portrait medallion
+    med_cx, med_cy = cx, 256 * S
+    r_med = 156 * S
+    draw.ellipse([med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med], fill=surface)
+
+    r_clip = 150 * S
+    portrait_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    char_size = int(286 * S)
+    char_resized = sticker_rgba.resize((char_size, char_size), Image.Resampling.LANCZOS)
+    px = int(med_cx - char_size // 2)
+    py = int(med_cy - char_size // 2 + 9 * S)
+    portrait_layer.alpha_composite(char_resized, (px, py))
+
+    clip_mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(clip_mask).ellipse(
+        [med_cx - r_clip, med_cy - r_clip, med_cx + r_clip, med_cy + r_clip],
+        fill=255,
+    )
+    r_ch, g_ch, b_ch, a_ch = portrait_layer.split()
+    clipped_alpha = Image.composite(a_ch, Image.new("L", (W, H), 0), clip_mask)
+    clipped_portrait = Image.merge("RGBA", (r_ch, g_ch, b_ch, clipped_alpha))
+    img.alpha_composite(clipped_portrait)
+
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        outline=accent,
+        width=int(4.5 * S),
+    )
+    r_inner_rim = 149 * S
+    draw.ellipse(
+        [med_cx - r_inner_rim, med_cy - r_inner_rim, med_cx + r_inner_rim, med_cy + r_inner_rim],
+        outline=rim_outline,
+        width=int(1.5 * S),
+    )
+
+    # 5. Top identity pill: PROPELLERHEAD · DECOMP DANNY / DANI
+    top_w, top_h = 306 * S, 40 * S
+    top_x = cx - top_w // 2
+    top_y = 54 * S
+    draw.rounded_rectangle(
+        [top_x, top_y, top_x + top_w, top_y + top_h],
+        radius=20 * S,
+        fill=ground,
+        outline=accent,
+        width=3 * S,
+    )
+    top_label = f"PROPELLERHEAD · {persona_label}"
+    top_size = 14.5 * S
+    f_top = load_seal_bold_mono_font(int(round(top_size)))
+    tb = draw.textbbox((0, 0), top_label, font=f_top)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    while tw > 274 * S and top_size > 12 * S:
+        top_size -= 0.5 * S
+        f_top = load_seal_bold_mono_font(int(round(top_size)))
+        tb = draw.textbbox((0, 0), top_label, font=f_top)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    draw.text(
+        (cx - tw / 2 - tb[0], top_y + (top_h - th) / 2 - tb[1]),
+        top_label,
+        fill=ink,
+        font=f_top,
+    )
+
+    # 6. Bottom verification ribbon pill: [check] <VERDICT> [4-point star]
+    bot_w, bot_h = 312 * S, 44 * S
+    bot_x = cx - bot_w // 2
+    bot_y = 406 * S
+    draw.rounded_rectangle(
+        [bot_x, bot_y, bot_x + bot_w, bot_y + bot_h],
+        radius=22 * S,
+        fill=ribbon_fill,
+        outline=ground,
+        width=int(3.5 * S),
+    )
+    if variant == 2:
+        bot_label = "DAG & ROOT VERIFIED"
+    elif variant == 3:
+        bot_label = "ROOT-CAUSE VERIFIED"
     else:
-        headline = "ROOT-CAUSE & ARCHITECTURE VERIFIED"
-        bullets = [
-            "✓ Cleanly Sliced Changes: disjoint file scope, 0 sprawl",
-            "✓ Fault-Hardened Paths: partial writes & races eliminated",
-            "✓ Fixed at the Root: causal chain proven, 0 band-aid code",
-            "✓ Variant-Free Repo: matching flaws cleared across all flows",
-        ]
-        pill_text = "VERIFIED: CLEANLY SLICED · FAULT-HARDENED · ROOT-FIXED"
-        footer_text = "· Survived pre-mortem & post-mortem verification before shipping"
+        bot_label = "3-GATE VERIFIED"
 
-    d.rounded_rectangle((3, 3, W - 4, H - 4), radius=22, fill=bg_card, outline=outer_stroke, width=3)
-    d.rounded_rectangle((11, 11, W - 12, H - 12), radius=16, fill=bg_inner, outline=inner_stroke, width=2)
-    draw_blueprint_grid(d, 14, 62, W - 14, H - 14, step=28, color=grid_col)
-    d.rounded_rectangle((15, 15, W - 16, 60), radius=12, fill=header_bg)
+    check_w = 14 * S
+    star_w = 14 * S
+    gap = 11 * S
+    bot_size = 16 * S
+    f_bot = load_seal_bold_mono_font(int(round(bot_size)))
+    bb = draw.textbbox((0, 0), bot_label, font=f_bot)
+    bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+    total_w = check_w + gap + bw + gap + star_w
+    while total_w > 284 * S and bot_size > 12 * S:
+        bot_size -= 0.5 * S
+        f_bot = load_seal_bold_mono_font(int(round(bot_size)))
+        bb = draw.textbbox((0, 0), bot_label, font=f_bot)
+        bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+        total_w = check_w + gap + bw + gap + star_w
 
-    f_hdr = load_mono_font(18, bold=True)
-    f_sub = load_mono_font(19, bold=True)
-    f_body = load_mono_font(12, bold=False)
-    f_pill = load_mono_font(12, bold=True)
-    f_foot = load_mono_font(12, bold=True)
+    start_x = cx - total_w / 2
+    mid_y = bot_y + bot_h / 2
 
-    d.text((28, 27), "★  DECOMPOSED & VERIFIED WITH PROPELLERHEAD  ★", fill=header_col, font=f_hdr)
-    d.ellipse((W - 48, 28, W - 28, 48), fill=dot_col)
+    # Vector checkmark (left)
+    ck_x = start_x
+    draw.line(
+        [
+            (ck_x, mid_y + 1 * S),
+            (ck_x + 4.5 * S, mid_y + 5.5 * S),
+            (ck_x + 13 * S, mid_y - 5.5 * S),
+        ],
+        fill=(255, 255, 255, 255),
+        width=int(2.8 * S),
+        joint="curve",
+    )
+    # Centered label
+    text_x = start_x + check_w + gap
+    draw.text(
+        (text_x - bb[0], mid_y - bh / 2 - bb[1]),
+        bot_label,
+        fill=(255, 255, 255, 255),
+        font=f_bot,
+    )
+    # Vector 4-point star (right)
+    star_cx = text_x + bw + gap + star_w / 2
+    draw.polygon(_star4_points(star_cx, mid_y, 7.2 * S, 2.5 * S), fill=(255, 255, 255, 255))
 
-    avatar_src = clean_rgba if (is_light and clean_rgba is not None) else sticker_rgba
-    portrait = avatar_src.resize((152, 152), Image.Resampling.LANCZOS)
-    img.paste(portrait, (20, 78), portrait)
-
-    d.text((184, 76), headline, fill=head_col, font=f_sub)
-
-    y = 108
-    for b in bullets:
-        d.text((184, y), b, fill=body_col, font=f_body)
-        y += 26
-
-    d.rounded_rectangle((184, 216, W - 26, 252), radius=8, fill=pill_bg, outline=pill_stroke, width=2)
-    d.text((196, 227), pill_text, fill=pill_col, font=f_pill)
-
-    d.line((24, 270, W - 24, 270), fill=(2, 132, 199, 95), width=1)
-    d.text((28, 282), "PropellerHead", fill=foot_brand, font=f_foot)
-    d.text((146, 282), footer_text, fill=foot_sub, font=f_body)
-
-    return img
+    return img.resize((512, 512), Image.Resampling.LANCZOS)
 
 
 def xml_attr_escape(text):
@@ -654,16 +771,14 @@ def build_icons_and_badges_sheet(s1, s2, s3, b1, b2, b3, seal1, seal2):
         by += 112
 
     d.rounded_rectangle((654, 326, 1264, 740), radius=14, fill=(13, 27, 46, 255), outline=(245, 158, 11, 160), width=2)
-    d.text((670, 342), "GitHub Repo Verification Seals (CAD Dark & Drafting Vellum Light)", fill=(245, 158, 11, 255), font=f_title)
-    s1_thumb = seal1.resize((280, 134), Image.Resampling.LANCZOS)
-    s2_thumb = seal2.resize((280, 134), Image.Resampling.LANCZOS)
-    d.text((670, 374), "CAD Engineering Dark (seal-dark.png)", fill=(196, 212, 228, 255), font=f_sub)
-    sheet.paste(s1_thumb, (670, 398), s1_thumb)
-    d.text((968, 374), "Drafting Vellum Light (seal-light.png)", fill=(196, 212, 228, 255), font=f_sub)
-    sheet.paste(s2_thumb, (968, 398), s2_thumb)
-
-    s_large = seal1.resize((420, 201), Image.Resampling.LANCZOS)
-    sheet.paste(s_large, (760, 534), s_large)
+    d.text((670, 342), "GitHub Repo Verification Seals (512x512 Serrated Tax-Stamp Medallion)", fill=(245, 158, 11, 255), font=f_title)
+    s1_thumb = seal1.resize((264, 264), Image.Resampling.LANCZOS)
+    s2_thumb = seal2.resize((264, 264), Image.Resampling.LANCZOS)
+    d.text((676, 374), "CAD Engineering Dark (seal-dark.png)", fill=(196, 212, 228, 255), font=f_sub)
+    sheet.alpha_composite(s1_thumb, (676, 404))
+    d.text((974, 374), "Drafting Vellum Light (seal-light.png)", fill=(196, 212, 228, 255), font=f_sub)
+    sheet.alpha_composite(s2_thumb, (974, 404))
+    d.text((670, 692), "Unified 512x512 Serrated Rosette · 6 Perimeter Stars · PNG + SVG Exact Parity", fill=(132, 152, 174, 255), font=f_sub)
 
     out_path = os.path.join(OPTIONS, "icons-and-badges-options-sheet.png")
     sheet.save(out_path, "PNG")
@@ -733,11 +848,41 @@ def main():
         b_dani_dark.save(os.path.join(ASSETS, "badge-dani-dark.png"), "PNG")
         b_dani_light.save(os.path.join(ASSETS, "badge-dani-light.png"), "PNG")
 
-        s_dani_dark = render_repo_seal(dani_choice["sticker"], dani_choice["clean"], variant=1, theme="dark")
-        s_dani_light = render_repo_seal(dani_choice["sticker"], dani_choice["clean"], variant=1, theme="light")
+        s_dani_dark = render_repo_seal(dani_choice["sticker"], dani_choice["clean"], variant=1, theme="dark", persona_label="DECOMP DANI")
+        s_dani_light = render_repo_seal(dani_choice["sticker"], dani_choice["clean"], variant=1, theme="light", persona_label="DECOMP DANI")
         s_dani_dark.save(os.path.join(ASSETS, "seal-dani.png"), "PNG")
         s_dani_dark.save(os.path.join(ASSETS, "seal-dani-dark.png"), "PNG")
         s_dani_light.save(os.path.join(ASSETS, "seal-dani-light.png"), "PNG")
+        embed_png_in_svg(
+            os.path.join(ASSETS, "seal-dani.png"),
+            os.path.join(ASSETS, "seal-dani.svg"),
+            512,
+            512,
+            512,
+            512,
+            "PropellerHead Verification Seal (Decomp Dani) — 3-Gate Verified (Dark)",
+            "PropellerHead Decomp Dani 512x512 serrated verification seal: Atomic, Root-Proven, Immunized",
+        )
+        embed_png_in_svg(
+            os.path.join(ASSETS, "seal-dani-dark.png"),
+            os.path.join(ASSETS, "seal-dani-dark.svg"),
+            512,
+            512,
+            512,
+            512,
+            "PropellerHead Verification Seal (Decomp Dani) — 3-Gate Verified (Dark)",
+            "PropellerHead Decomp Dani 512x512 serrated verification seal: Atomic, Root-Proven, Immunized",
+        )
+        embed_png_in_svg(
+            os.path.join(ASSETS, "seal-dani-light.png"),
+            os.path.join(ASSETS, "seal-dani-light.svg"),
+            512,
+            512,
+            512,
+            512,
+            "PropellerHead Verification Seal (Decomp Dani) — 3-Gate Verified (Light)",
+            "PropellerHead Decomp Dani 512x512 serrated verification seal: Atomic, Root-Proven, Immunized",
+        )
 
     # Build 3 App Icon & Favicon styles
     s1, s2, s3 = build_app_icon_styles(default_choice["sticker"], default_choice["clean"])
@@ -770,11 +915,11 @@ def main():
         "PropellerHead Verified: Clean Boundaries, Failure-Tested, Root-Cause Fixed",
     )
 
-    # Build Decomp Danny Seals (CAD Dark + Drafting Vellum Light + 3 Attestation Variants)
-    seal1_dark = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=1, theme="dark")
-    seal1_light = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=1, theme="light")
-    seal2_dark = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=2, theme="dark")
-    seal3_dark = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=3, theme="dark")
+    # Build Decomp Danny Seals (CAD Dark default + Drafting Vellum Light + 3 Attestation Variants)
+    seal1_dark = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=1, theme="dark", persona_label="DECOMP DANNY")
+    seal1_light = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=1, theme="light", persona_label="DECOMP DANNY")
+    seal2_dark = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=2, theme="dark", persona_label="DECOMP DANNY")
+    seal3_dark = render_repo_seal(default_choice["sticker"], default_choice["clean"], variant=3, theme="dark", persona_label="DECOMP DANNY")
     seal1_dark.save(os.path.join(OPTIONS, "seal-option-1.png"), "PNG")
     seal2_dark.save(os.path.join(OPTIONS, "seal-option-2.png"), "PNG")
     seal3_dark.save(os.path.join(OPTIONS, "seal-option-3.png"), "PNG")
@@ -784,12 +929,32 @@ def main():
     embed_png_in_svg(
         os.path.join(ASSETS, "seal.png"),
         os.path.join(ASSETS, "seal.svg"),
-        380,
-        182,
-        660,
-        316,
-        "Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed",
-        "Decomposed and Verified with PropellerHead: Clean Module Boundaries, Failure-Tested Design, Root-Cause Fixed, Repo-Wide Cleared",
+        512,
+        512,
+        512,
+        512,
+        "PropellerHead Verification Seal (Decomp Danny) — 3-Gate Verified (Dark)",
+        "PropellerHead Decomp Danny 512x512 serrated verification seal: Atomic, Root-Proven, Immunized",
+    )
+    embed_png_in_svg(
+        os.path.join(ASSETS, "seal-dark.png"),
+        os.path.join(ASSETS, "seal-dark.svg"),
+        512,
+        512,
+        512,
+        512,
+        "PropellerHead Verification Seal (Decomp Danny) — 3-Gate Verified (Dark)",
+        "PropellerHead Decomp Danny 512x512 serrated verification seal: Atomic, Root-Proven, Immunized",
+    )
+    embed_png_in_svg(
+        os.path.join(ASSETS, "seal-light.png"),
+        os.path.join(ASSETS, "seal-light.svg"),
+        512,
+        512,
+        512,
+        512,
+        "PropellerHead Verification Seal (Decomp Danny) — 3-Gate Verified (Light)",
+        "PropellerHead Decomp Danny 512x512 serrated verification seal: Atomic, Root-Proven, Immunized",
     )
 
     build_icons_and_badges_sheet(s1, s2, s3, b1_dark, b2_dark, b3_dark, seal1_dark, seal1_light)

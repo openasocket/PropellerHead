@@ -555,6 +555,53 @@ test('Class 3: all assets/*.svg pass strict XML validation and build-assets.py e
   }
 });
 
+test('Class 3b: unified 512x512 serrated tax-stamp seal manifest, dark-identity polarity, and PNG/SVG parity', () => {
+  const assetsDir = path.join(ROOT, 'assets');
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const sealNames = [
+    'seal',
+    'seal-dark',
+    'seal-light',
+    'seal-dani',
+    'seal-dani-dark',
+    'seal-dani-light',
+  ];
+
+  const pngByName = {};
+  const svgByName = {};
+
+  for (const name of sealNames) {
+    const pngPath = path.join(assetsDir, `${name}.png`);
+    const svgPath = path.join(assetsDir, `${name}.svg`);
+    assert.strictEqual(fs.existsSync(pngPath), true, `missing ${name}.png`);
+    assert.strictEqual(fs.existsSync(svgPath), true, `missing ${name}.svg`);
+
+    const pngBuf = fs.readFileSync(pngPath);
+    assert.strictEqual(pngBuf.subarray(0, 8).equals(pngSig), true, `${name}.png invalid PNG signature`);
+    assert.strictEqual(pngBuf.readUInt32BE(16), 512, `${name}.png width must be 512`);
+    assert.strictEqual(pngBuf.readUInt32BE(20), 512, `${name}.png height must be 512`);
+
+    const svgText = fs.readFileSync(svgPath, 'utf8');
+    assert.strictEqual(validateSvgXml(svgText), true, `${name}.svg failed XML validation`);
+    assert.match(svgText, /\bwidth="512"/, `${name}.svg must declare width="512"`);
+    assert.match(svgText, /\bheight="512"/, `${name}.svg must declare height="512"`);
+    assert.match(svgText, /\bviewBox="0 0 512 512"/, `${name}.svg must declare viewBox="0 0 512 512"`);
+    const expectedDataUri = `href="data:image/png;base64,${pngBuf.toString('base64')}"`;
+    assert.strictEqual(svgText.includes(expectedDataUri), true, `${name}.svg must embed exact paired ${name}.png`);
+
+    pngByName[name] = pngBuf;
+    svgByName[name] = svgText;
+  }
+
+  // Dark-identity polarity contract: default seal.* === seal-dark.*, distinct from seal-light.*
+  assert.strictEqual(pngByName['seal'].equals(pngByName['seal-dark']), true, 'seal.png must match dark default');
+  assert.strictEqual(pngByName['seal-dani'].equals(pngByName['seal-dani-dark']), true, 'seal-dani.png must match dark default');
+  assert.strictEqual(pngByName['seal-dark'].equals(pngByName['seal-light']), false, 'seal-dark.png and seal-light.png must differ');
+  assert.strictEqual(pngByName['seal-dani-dark'].equals(pngByName['seal-dani-light']), false, 'seal-dani-dark.png and seal-dani-light.png must differ');
+  assert.strictEqual(svgByName['seal'], svgByName['seal-dark'], 'seal.svg must match seal-dark.svg');
+  assert.strictEqual(svgByName['seal-dani'], svgByName['seal-dani-dark'], 'seal-dani.svg must match seal-dani-dark.svg');
+});
+
 // ---------------------------------------------------------------------------
 // Class 4: Windows .cmd shim quoting & .ps1 PATHEXT
 // ---------------------------------------------------------------------------
