@@ -339,9 +339,38 @@ impl LocalResolver {
                 }
                 if let Some(after_pkg) = clean.strip_prefix("package:") {
                     if let Some((_, rel_under_lib)) = after_pkg.split_once('/') {
-                        if let Some(norm) = join_and_normalize_within_root("lib", rel_under_lib) {
-                            if let Some(hit) = self.probe_path_with_extensions(&norm, &[".dart"], &[]) {
-                                return vec![hit];
+                        // Prefer enclosing `<pkg>/lib` directory (monorepo-friendly), then root `lib`.
+                        let mut lib_roots: Vec<String> = Vec::new();
+                        let mut cur = from_dir;
+                        loop {
+                            if cur == "lib" || cur.ends_with("/lib") {
+                                lib_roots.push(cur.to_string());
+                                break;
+                            }
+                            let candidate_lib = if cur.is_empty() {
+                                "lib".to_string()
+                            } else {
+                                format!("{cur}/lib")
+                            };
+                            lib_roots.push(candidate_lib);
+                            if cur.is_empty() {
+                                break;
+                            }
+                            let (parent, _) = split_parent_and_name(cur);
+                            cur = parent;
+                        }
+                        if !lib_roots.iter().any(|r| r == "lib") {
+                            lib_roots.push("lib".to_string());
+                        }
+                        for lib_root in lib_roots {
+                            if let Some(norm) =
+                                join_and_normalize_within_root(&lib_root, rel_under_lib)
+                            {
+                                if let Some(hit) =
+                                    self.probe_path_with_extensions(&norm, &[".dart"], &[])
+                                {
+                                    return vec![hit];
+                                }
                             }
                         }
                     }
