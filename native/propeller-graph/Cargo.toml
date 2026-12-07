@@ -1,0 +1,23 @@
+[package]
+name = "propeller-graph"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Pure-Rust multi-language code dependency graph indexer and compact JSON query CLI"
+
+[lib]
+name = "propeller_graph"
+path = "src/lib.rs"
+
+[[bin]]
+name = "propeller-graph"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
