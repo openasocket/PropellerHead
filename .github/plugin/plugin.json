@@ -1,6 +1,6 @@
 {
   "name": "propellerhead",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "description": "Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.",
   "skills": "skills/"
 }
