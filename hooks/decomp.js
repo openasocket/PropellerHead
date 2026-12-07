@@ -52,7 +52,7 @@ const REGULATED_COMPARTMENTS = new Set(['cmmc', 'finsec', 'hipaa']);
 
 // Patterns that must always be censored from .propellerhead.json, .rainmaker-inbox.jsonl, and memory stores:
 // URLs, IPv4/IPv6 addresses, emails, internal hostnames, local absolute paths (/Users/..., /home/..., C:\...), and high-confidence tokens.
-const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|intranet|home\.arpa|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|root)\/[^\s"'<>]*|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/gi;
+const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b|(?<![A-Za-z0-9_.+-])[\w.+-]+@[\w-]+\.[\w.-]+\b|(?<![A-Za-z0-9_-])[\w-]+\.(?:internal|corp|local|lan|intranet|home\.arpa|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|root)\/[^\s"'<>]*|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/gi;
 
 // Multi-view de-obfuscation constants (bounded CPU & memory, zero ReDoS).
 const MAX_DECODE_DEPTH = 3;
@@ -258,7 +258,7 @@ function decodeBase64Bytes(token) {
   const hasUrl = trimmed.includes('-') || trimmed.includes('_');
   if (hasStd && hasUrl) return null;
 
-  const unpadded = trimmed.replace(/=+$/, '');
+  const unpadded = trimmed.replace(/(?<!=)=+$/, '');
   const padCount = trimmed.length - unpadded.length;
   if (padCount > 2 || unpadded.includes('=')) return null;
   if (padCount > 0 && trimmed.length % 4 !== 0) return null;
@@ -324,7 +324,7 @@ function collectBase64Subtokens(span) {
 function isPureBase64Line(line) {
   const t = String(line || '').trim();
   if (t.length < 8) return false;
-  const unpadded = t.replace(/=+$/, '');
+  const unpadded = t.replace(/(?<!=)=+$/, '');
   const pad = t.length - unpadded.length;
   if (pad > 2 || !unpadded) return false;
   return /^[A-Za-z0-9+/_-]+$/.test(unpadded);
@@ -528,8 +528,8 @@ function sanitizeBoundaryRef(rawBoundary) {
 const ALLOWED_ISOLATION_ENV_VARS = new Set(['CREW_PORT_BASE', 'CREW_DB_PATH', 'CREW_TMP_DIR']);
 
 function pathsOverlap(filePath, forbiddenPath) {
-  const f = String(filePath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const p = String(forbiddenPath || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const f = String(filePath || '').replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '').toLowerCase();
+  const p = String(forbiddenPath || '').replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '').toLowerCase();
   if (!f || !p) return false;
   return f === p || f.startsWith(`${p}/`) || p.startsWith(`${f}/`);
 }
@@ -592,62 +592,97 @@ function validateDagSlices(slices, options = {}) {
     }
   }
 
-  // Cycle detection via DFS coloring (0 = unvisited, 1 = visiting, 2 = visited)
+  // Cycle detection via iterative DFS coloring (0 = unvisited, 1 = visiting, 2 = visited)
   const state = new Map();
   const cycles = [];
   const stack = [];
 
-  function dfs(id) {
-    state.set(id, 1);
-    stack.push(id);
-    const node = byId.get(id);
-    for (const dep of (node ? node.dependsOn : [])) {
-      if (!byId.has(dep)) continue;
-      const st = state.get(dep) || 0;
-      if (st === 1) {
-        const idx = stack.indexOf(dep);
-        cycles.push([...stack.slice(idx), dep]);
-      } else if (st === 0) {
-        dfs(dep);
+  for (const startId of byId.keys()) {
+    if ((state.get(startId) || 0) !== 0) continue;
+    const startNode = byId.get(startId);
+    state.set(startId, 1);
+    stack.push(startId);
+    const frames = [{ id: startId, deps: startNode ? startNode.dependsOn : [], di: 0 }];
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (frame.di < frame.deps.length) {
+        const dep = frame.deps[frame.di];
+        frame.di += 1;
+        if (!byId.has(dep)) continue;
+        const st = state.get(dep) || 0;
+        if (st === 1) {
+          const idx = stack.indexOf(dep);
+          cycles.push([...stack.slice(idx), dep]);
+        } else if (st === 0) {
+          state.set(dep, 1);
+          stack.push(dep);
+          const depNode = byId.get(dep);
+          frames.push({ id: dep, deps: depNode ? depNode.dependsOn : [], di: 0 });
+        }
+      } else {
+        frames.pop();
+        stack.pop();
+        state.set(frame.id, 2);
       }
     }
-    stack.pop();
-    state.set(id, 2);
-  }
-
-  for (const id of byId.keys()) {
-    if ((state.get(id) || 0) === 0) dfs(id);
   }
 
   const hasCycle = cycles.length > 0;
   const depthsMap = new Map();
   const ancestors = new Map();
 
-  function computeDepthAndAncestors(id, seen = new Set()) {
-    if (depthsMap.has(id)) return depthsMap.get(id);
-    if (seen.has(id)) return 0;
-    seen.add(id);
-    const node = byId.get(id);
-    const anc = new Set();
-    let maxParentDepth = -1;
-    for (const dep of (node ? node.dependsOn : [])) {
-      if (!byId.has(dep)) continue;
-      anc.add(dep);
-      const d = computeDepthAndAncestors(dep, new Set(seen));
-      if (d > maxParentDepth) maxParentDepth = d;
-      const depAnc = ancestors.get(dep);
-      if (depAnc) {
-        for (const a of depAnc) anc.add(a);
+  for (const startId of byId.keys()) {
+    if (depthsMap.has(startId)) continue;
+    const visiting = new Set([startId]);
+    const startNode = byId.get(startId);
+    const frames = [{
+      id: startId,
+      deps: startNode ? startNode.dependsOn : [],
+      di: 0,
+      anc: new Set(),
+      maxParentDepth: -1,
+    }];
+
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (frame.di < frame.deps.length) {
+        const dep = frame.deps[frame.di];
+        frame.di += 1;
+        if (!byId.has(dep)) continue;
+        frame.anc.add(dep);
+        if (depthsMap.has(dep)) {
+          const d = depthsMap.get(dep);
+          if (d > frame.maxParentDepth) frame.maxParentDepth = d;
+          const depAnc = ancestors.get(dep);
+          if (depAnc) {
+            for (const a of depAnc) frame.anc.add(a);
+          }
+        } else if (visiting.has(dep)) {
+          if (0 > frame.maxParentDepth) frame.maxParentDepth = 0;
+        } else {
+          visiting.add(dep);
+          const depNode = byId.get(dep);
+          frames.push({
+            id: dep,
+            deps: depNode ? depNode.dependsOn : [],
+            di: 0,
+            anc: new Set(),
+            maxParentDepth: -1,
+          });
+        }
+      } else {
+        frames.pop();
+        visiting.delete(frame.id);
+        ancestors.set(frame.id, frame.anc);
+        const depth = frame.maxParentDepth + 1;
+        depthsMap.set(frame.id, depth);
+        if (frames.length > 0) {
+          const parent = frames[frames.length - 1];
+          if (depth > parent.maxParentDepth) parent.maxParentDepth = depth;
+          for (const a of frame.anc) parent.anc.add(a);
+        }
       }
     }
-    ancestors.set(id, anc);
-    const depth = maxParentDepth + 1;
-    depthsMap.set(id, depth);
-    return depth;
-  }
-
-  for (const id of byId.keys()) {
-    computeDepthAndAncestors(id);
   }
 
   const depths = {};

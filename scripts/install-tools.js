@@ -328,7 +328,7 @@ function readDefaultReleaseTag(rootDir = ROOT) {
   } catch {
     // fallback below
   }
-  return 'v0.2.0';
+  return 'v0.2.1';
 }
 
 function resolvePropellerGraphInstallDir(env = process.env) {
@@ -1373,7 +1373,7 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
   if (platform !== 'win32' || typeof binary !== 'string') {
     return { binary, args };
   }
-  const cleaned = binary.replace(/[.\s]+$/, '');
+  const cleaned = binary.replace(/(?<![.\s])[.\s]+$/, '');
   const lower = cleaned.toLowerCase();
   if (lower.endsWith('.ps1')) {
     throw new Error('Refusing direct .ps1 execution without safe pwsh launcher');

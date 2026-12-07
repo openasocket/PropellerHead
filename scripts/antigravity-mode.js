@@ -189,30 +189,46 @@ function upsertFencedBlock(existingText, block) {
     const replaced = existingText.replace(FENCED_BLOCK_RE, block);
     return replaced.endsWith('\n') ? replaced : `${replaced}\n`;
   }
-  const trimmedEnd = existingText.replace(/\s+$/, '');
+  const trimmedEnd = existingText.trimEnd();
   if (!trimmedEnd) return `${block}\n`;
   return `${trimmedEnd}\n\n${block}\n`;
 }
 
 function removeFencedBlock(existingText) {
   if (!existingText) return existingText;
-  const blockWithSurroundingRe = new RegExp(
-    `(?:\\r?\\n)*${escapeRegExp(RULE_START)}[\\s\\S]*?${escapeRegExp(RULE_END)}(?:\\r?\\n)*`,
-    'g'
-  );
-  if (!FENCED_BLOCK_RE.test(existingText)) {
-    FENCED_BLOCK_RE.lastIndex = 0;
-    return existingText;
+  let result = '';
+  let cursor = 0;
+  let found = false;
+
+  while (cursor < existingText.length) {
+    const startIdx = existingText.indexOf(RULE_START, cursor);
+    if (startIdx === -1) break;
+    const endMarkerIdx = existingText.indexOf(RULE_END, startIdx + RULE_START.length);
+    if (endMarkerIdx === -1) break;
+    found = true;
+
+    let cutStart = startIdx;
+    while (cutStart > cursor && (existingText[cutStart - 1] === '\n' || existingText[cutStart - 1] === '\r')) {
+      cutStart -= 1;
+    }
+    let cutEnd = endMarkerIdx + RULE_END.length;
+    while (cutEnd < existingText.length && (existingText[cutEnd] === '\n' || existingText[cutEnd] === '\r')) {
+      cutEnd += 1;
+    }
+
+    result += existingText.slice(cursor, cutStart);
+    const hasBefore = result.length > 0;
+    const hasAfter = cutEnd < existingText.length;
+    if (hasBefore && hasAfter) {
+      result += '\n\n';
+    }
+    cursor = cutEnd;
   }
-  FENCED_BLOCK_RE.lastIndex = 0;
-  const stripped = existingText.replace(blockWithSurroundingRe, (match, offset, full) => {
-    const hasBefore = offset > 0;
-    const hasAfter = offset + match.length < full.length;
-    if (hasBefore && hasAfter) return '\n\n';
-    return '';
-  });
-  if (!stripped.trim()) return '';
-  return stripped.endsWith('\n') ? stripped : `${stripped}\n`;
+
+  if (!found) return existingText;
+  result += existingText.slice(cursor);
+  if (!result.trim()) return '';
+  return result.endsWith('\n') ? result : `${result}\n`;
 }
 
 function atomicWriteFile(filePath, content, mode = 0o644, stopDir = null) {

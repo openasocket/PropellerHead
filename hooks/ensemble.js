@@ -65,11 +65,12 @@ const CREW_STORE_FILES = Object.freeze(
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,47}$/;
 const RESERVED_PERSONA_IDS = new Set(['crew', 'ai-audit', 'maestro', 'all', 'coordinator']);
 const MAX_PERSONA_DESCRIPTOR_BYTES = 32768;
+const MAX_REGISTRY_FILES = 256;
 const MIN_NONCORE_PRIORITY = 200;
 
 // Reject secrets, URLs, IPs, emails, or absolute local paths inside registry descriptors.
 const DESCRIPTOR_FORBIDDEN_RE =
-  /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|etc|root)\/[^\s"'<>]*|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/i;
+  /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?<![A-Za-z0-9_.+-])[\w.+-]+@[\w-]+\.[\w.-]+\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|Volumes|etc|root)\/[^\s"'<>]*|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/i;
 
 const SUPPORTED_ENSEMBLE_HARNESSES = [
   'claude',
@@ -321,7 +322,7 @@ function loadRegistryPersonas(env = process.env) {
     const dirStat = fs.lstatSync(personasDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return loaded;
 
-    const entries = fs.readdirSync(personasDir);
+    const entries = fs.readdirSync(personasDir).sort().slice(0, MAX_REGISTRY_FILES);
     for (const entry of entries) {
       if (!entry.endsWith('.json')) continue;
       const fullPath = path.join(personasDir, entry);
@@ -653,16 +654,34 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
   };
 }
 
+function adaptEndReplyClause(text) {
+  const marker = 'end every reply with ';
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf(marker);
+  if (idx === -1) return text;
+  const start = idx + marker.length;
+  let end = start;
+  while (end < text.length && text[end] !== '.' && text[end] !== '\n') {
+    end += 1;
+  }
+  if (end === start || end >= text.length || text[end] !== '.') {
+    return text;
+  }
+  const clause = text.slice(start, end);
+  return (
+    text.slice(0, idx) +
+    `When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with ${clause}.` +
+    text.slice(end + 1)
+  );
+}
+
 function formatEnsembleRules(rawRulesText, ensembleInfo) {
   const text = String(rawRulesText || '');
   if (!ensembleInfo || !ensembleInfo.isEnsemble) {
     return text;
   }
 
-  const adapted = text.replace(
-    /End every reply with ([^.\n]+)\./i,
-    'When acting as the lead specialist for this domain (or when invoked directly via its slash command / subagent), end your reply with $1.'
-  );
+  const adapted = adaptEndReplyClause(text);
 
   if (ensembleInfo.isEnsembleLeader) {
     const installed = Array.isArray(ensembleInfo.installedPeers) ? ensembleInfo.installedPeers : [];
@@ -763,7 +782,7 @@ function matchesPersonaIntent(personaId, prompt) {
   if (!id || !text) return false;
   const re = PERSONA_INTENT_PATTERNS[id];
   if (re && re.test(text)) return true;
-  return new RegExp(`\\b${id.replace(/[.*+?^$()|[\]\\]/g, "\\$&")}\\b`, "i").test(text);
+  return new RegExp(`\\b${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text);
 }
 
 function safeSessionKey(sessionId) {

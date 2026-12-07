@@ -426,6 +426,25 @@ fn check_target_not_symlink_or_dir(target_path: &Path) -> Result<(), WalkError> 
     }
 }
 
+fn is_minified_source(src: &str) -> bool {
+    if src.len() < 8192 {
+        return false;
+    }
+    let mut line_count = 0usize;
+    let mut max_line_len = 0usize;
+    for line in src.split('\n').take(256) {
+        line_count += 1;
+        if line.len() > max_line_len {
+            max_line_len = line.len();
+        }
+        if max_line_len > 4096 {
+            return true;
+        }
+    }
+    let sample_bytes = src.split('\n').take(256).map(|l| l.len()).sum::<usize>();
+    line_count > 0 && (sample_bytes / line_count) > 500
+}
+
 /// Build (incrementally unless `options.force` is set) and atomically persist `.propellerhead-graph/graph.json`.
 pub fn build_and_persist(root: &Path, options: BuildOptions) -> Result<CodeGraph, GraphError> {
     let resolved_root = validate_root_dir(root)?;
@@ -475,7 +494,13 @@ pub fn build_and_persist(root: &Path, options: BuildOptions) -> Result<CodeGraph
             Err(err) => return Err(GraphError::Walk(err)),
         };
 
+        if bytes.iter().take(8192).any(|&b| b == 0) {
+            continue;
+        }
         let src = String::from_utf8_lossy(&bytes);
+        if is_minified_source(&src) {
+            continue;
+        }
         let mut scanned = scan_source(file.language, &src);
         normalize_scanned_file(&mut scanned);
         rescanned += 1;

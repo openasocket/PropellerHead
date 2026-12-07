@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Maximum size of any single scanned source file (`512 KiB`).
 pub const MAX_FILE_BYTES: u64 = 512 * 1024;
 
 /// Maximum number of source files indexed per project root (`10,000`).
 pub const MAX_FILES: usize = 10_000;
+
+/// Maximum directory recursion depth relative to project root.
+pub const MAX_DEPTH: usize = 64;
+
+/// Maximum total byte budget of discovered files per walk (`64 MiB`).
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Default wall-clock traversal budget in milliseconds (`30s`).
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 /// Directories unconditionally skipped during project traversal.
 pub const IGNORED_DIRS: &[&str] = &[
@@ -210,6 +219,9 @@ impl std::error::Error for WalkError {}
 pub struct WalkLimits {
     pub max_files: usize,
     pub max_file_bytes: u64,
+    pub max_depth: usize,
+    pub max_total_bytes: u64,
+    pub timeout_ms: u64,
 }
 
 impl Default for WalkLimits {
@@ -217,6 +229,9 @@ impl Default for WalkLimits {
         Self {
             max_files: MAX_FILES,
             max_file_bytes: MAX_FILE_BYTES,
+            max_depth: MAX_DEPTH,
+            max_total_bytes: MAX_TOTAL_BYTES,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
         }
     }
 }
@@ -239,7 +254,12 @@ pub struct WalkStats {
     pub skipped_unsupported: usize,
     pub skipped_oversized: usize,
     pub skipped_over_limit: usize,
+    pub skipped_minified: usize,
+    pub skipped_cycles: usize,
+    pub skipped_depth: usize,
     pub truncated_by_max_files: bool,
+    pub truncated_by_timeout: bool,
+    pub truncated_by_bytes: bool,
 }
 
 /// Complete deterministic result of walking a project root.
@@ -543,6 +563,45 @@ pub fn walk_project(root: &Path) -> Result<WalkResult, WalkError> {
     walk_project_with_limits(root, WalkLimits::default())
 }
 
+const LOCKFILE_NAMES: &[&str] = &[
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "cargo.lock",
+    "poetry.lock",
+    "pipfile.lock",
+    "gemfile.lock",
+    "composer.lock",
+    "go.sum",
+];
+
+fn is_minified_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".min.js")
+        || lower.ends_with(".min.mjs")
+        || lower.ends_with(".min.cjs")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".bundle.js")
+        || lower.ends_with(".chunk.js")
+        || lower.ends_with("-min.js")
+}
+
+fn is_lockfile_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    LOCKFILE_NAMES.contains(&lower.as_str())
+}
+
+#[cfg(unix)]
+fn dir_inode_key(meta: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn dir_inode_key(_meta: &fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
 /// Deterministically walk `root` with custom [`WalkLimits`], skipping symlinks and ignored paths.
 pub fn walk_project_with_limits(root: &Path, limits: WalkLimits) -> Result<WalkResult, WalkError> {
     let resolved_root = validate_root_dir(root)?;
@@ -550,12 +609,23 @@ pub fn walk_project_with_limits(root: &Path, limits: WalkLimits) -> Result<WalkR
 
     let mut files = Vec::new();
     let mut stats = WalkStats::default();
+    let mut visited_dirs: HashSet<(u64, u64)> = HashSet::new();
+    let mut total_bytes: u64 = 0;
+    let deadline = if limits.timeout_ms > 0 {
+        Instant::now().checked_add(Duration::from_millis(limits.timeout_ms))
+    } else {
+        None
+    };
 
     walk_dir_recursive(
         &resolved_root,
         "",
+        0,
         &gitignore,
         limits,
+        &mut visited_dirs,
+        &mut total_bytes,
+        deadline,
         &mut files,
         &mut stats,
     )?;
@@ -567,14 +637,34 @@ pub fn walk_project_with_limits(root: &Path, limits: WalkLimits) -> Result<WalkR
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_dir_recursive(
     resolved_root: &Path,
     rel_dir: &str,
+    depth: usize,
     gitignore: &GitignoreMatcher,
     limits: WalkLimits,
+    visited_dirs: &mut HashSet<(u64, u64)>,
+    total_bytes: &mut u64,
+    deadline: Option<Instant>,
     files: &mut Vec<DiscoveredFile>,
     stats: &mut WalkStats,
 ) -> Result<(), WalkError> {
+    if depth > limits.max_depth {
+        stats.skipped_depth += 1;
+        return Ok(());
+    }
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            stats.truncated_by_timeout = true;
+            return Ok(());
+        }
+    }
+    if *total_bytes >= limits.max_total_bytes {
+        stats.truncated_by_bytes = true;
+        return Ok(());
+    }
+
     let dir_path = if rel_dir.is_empty() {
         resolved_root.to_path_buf()
     } else {
@@ -591,6 +681,12 @@ fn walk_dir_recursive(
     }
     if !dir_meta.file_type().is_dir() {
         return Ok(());
+    }
+    if let Some(key) = dir_inode_key(&dir_meta) {
+        if !visited_dirs.insert(key) {
+            stats.skipped_cycles += 1;
+            return Ok(());
+        }
     }
 
     let read_dir = fs::read_dir(&dir_path).map_err(|source| WalkError::Io {
@@ -625,6 +721,13 @@ fn walk_dir_recursive(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (name, entry_path) in entries {
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                stats.truncated_by_timeout = true;
+                break;
+            }
+        }
+
         let rel_path = if rel_dir.is_empty() {
             name.clone()
         } else {
@@ -662,11 +765,32 @@ fn walk_dir_recursive(
                 stats.skipped_ignored_dirs += 1;
                 continue;
             }
-            walk_dir_recursive(resolved_root, &rel_path, gitignore, limits, files, stats)?;
+            walk_dir_recursive(
+                resolved_root,
+                &rel_path,
+                depth + 1,
+                gitignore,
+                limits,
+                visited_dirs,
+                total_bytes,
+                deadline,
+                files,
+                stats,
+            )?;
             continue;
         }
 
         if !meta.file_type().is_file() {
+            continue;
+        }
+
+        if is_lockfile_name(&name) {
+            stats.skipped_ignored_files += 1;
+            continue;
+        }
+
+        if is_minified_filename(&name) {
+            stats.skipped_minified += 1;
             continue;
         }
 
@@ -686,11 +810,19 @@ fn walk_dir_recursive(
             continue;
         }
 
+        if total_bytes.saturating_add(size_bytes) > limits.max_total_bytes {
+            stats.truncated_by_bytes = true;
+            stats.skipped_over_limit += 1;
+            continue;
+        }
+
         if files.len() >= limits.max_files {
             stats.truncated_by_max_files = true;
             stats.skipped_over_limit += 1;
             continue;
         }
+
+        *total_bytes = total_bytes.saturating_add(size_bytes);
 
         let mtime_secs = meta
             .modified()
@@ -929,88 +1061,121 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     glob_match_chars(&p, &t)
 }
 
-fn glob_match_chars(p: &[char], t: &[char]) -> bool {
+#[derive(Debug, Clone, Copy)]
+enum GlobTok {
+    Literal(char),
+    Question,
+    Star,
+    DoubleStar,
+    DoubleStarSlash,
+    Class { start: usize },
+}
+
+fn tokenize_glob(p: &[char]) -> Vec<GlobTok> {
+    let mut tokens = Vec::with_capacity(p.len());
     let mut pi = 0usize;
-    let mut ti = 0usize;
-
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
-    let mut star_crosses_slash = false;
-
-    while ti < t.len() {
-        if pi < p.len() {
-            // Check for `**`
-            if p[pi] == '*' && pi + 1 < p.len() && p[pi + 1] == '*' {
-                while pi < p.len() && p[pi] == '*' {
-                    pi += 1;
-                }
-                // `/**/` can match `/` (zero intermediate segments): try skipping leading `/` in pattern.
-                if pi < p.len() && p[pi] == '/' {
-                    if glob_match_chars(&p[pi + 1..], &t[ti..]) {
-                        return true;
-                    }
-                }
-                star_pi = Some(pi);
-                star_ti = ti;
-                star_crosses_slash = true;
-                continue;
-            }
-
-            if p[pi] == '*' {
-                pi += 1;
-                star_pi = Some(pi);
-                star_ti = ti;
-                star_crosses_slash = false;
-                continue;
-            }
-
-            if p[pi] == '?' && t[ti] != '/' {
-                pi += 1;
-                ti += 1;
-                continue;
-            }
-
-            if p[pi] == '[' && t[ti] != '/' {
-                if let Some((matched, next_pi)) = match_char_class(&p[pi..], t[ti]) {
-                    if matched {
-                        pi += next_pi;
-                        ti += 1;
-                        continue;
-                    }
-                }
-            }
-
-            if p[pi] == t[ti] {
-                pi += 1;
-                ti += 1;
-                continue;
-            }
-        }
-
-        if let Some(sp) = star_pi {
-            if !star_crosses_slash && t[star_ti] == '/' {
-                return false;
-            }
-            star_ti += 1;
-            ti = star_ti;
-            pi = sp;
-            continue;
-        }
-
-        return false;
-    }
-
     while pi < p.len() {
         if p[pi] == '*' {
-            pi += 1;
-        } else if pi >= 2 && p[pi - 1] == '*' && p[pi - 2] == '*' && p[pi] == '/' && pi + 1 == p.len() {
-            pi += 1;
-        } else {
-            break;
+            let mut stars = 0usize;
+            while pi < p.len() && p[pi] == '*' {
+                pi += 1;
+                stars += 1;
+            }
+            if stars >= 2 {
+                if pi < p.len() && p[pi] == '/' {
+                    pi += 1;
+                    tokens.push(GlobTok::DoubleStarSlash);
+                } else {
+                    tokens.push(GlobTok::DoubleStar);
+                }
+            } else {
+                tokens.push(GlobTok::Star);
+            }
+            continue;
         }
+        if p[pi] == '?' {
+            pi += 1;
+            tokens.push(GlobTok::Question);
+            continue;
+        }
+        if p[pi] == '[' {
+            if let Some((_, next_pi)) = match_char_class(&p[pi..], 'a') {
+                tokens.push(GlobTok::Class { start: pi });
+                pi += next_pi;
+                continue;
+            }
+        }
+        tokens.push(GlobTok::Literal(p[pi]));
+        pi += 1;
+    }
+    tokens
+}
+
+fn glob_match_chars(p: &[char], t: &[char]) -> bool {
+    let tokens = tokenize_glob(p);
+    let tlen = t.len();
+    let mut dp = vec![false; tlen + 1];
+    let mut next = vec![false; tlen + 1];
+    dp[0] = true;
+
+    for tok in tokens {
+        next.fill(false);
+        match tok {
+            GlobTok::Literal(c) => {
+                for ti in 0..tlen {
+                    if dp[ti] && t[ti] == c {
+                        next[ti + 1] = true;
+                    }
+                }
+            }
+            GlobTok::Question => {
+                for ti in 0..tlen {
+                    if dp[ti] && t[ti] != '/' {
+                        next[ti + 1] = true;
+                    }
+                }
+            }
+            GlobTok::Class { start } => {
+                for ti in 0..tlen {
+                    if dp[ti]
+                        && t[ti] != '/'
+                        && match_char_class(&p[start..], t[ti]).is_some_and(|(m, _)| m)
+                    {
+                        next[ti + 1] = true;
+                    }
+                }
+            }
+            GlobTok::Star => {
+                next[0] = dp[0];
+                for ti in 0..tlen {
+                    next[ti + 1] = dp[ti + 1] || (next[ti] && t[ti] != '/');
+                }
+            }
+            GlobTok::DoubleStar => {
+                let mut seen = dp[0];
+                next[0] = seen;
+                for ti in 0..tlen {
+                    if dp[ti + 1] {
+                        seen = true;
+                    }
+                    next[ti + 1] = seen;
+                }
+            }
+            GlobTok::DoubleStarSlash => {
+                let mut seen = dp[0];
+                next[0] = dp[0];
+                for ti in 0..tlen {
+                    next[ti + 1] = dp[ti + 1] || (seen && t[ti] == '/');
+                    if dp[ti + 1] {
+                        seen = true;
+                    }
+                }
+            }
+        }
+        std::mem::swap(&mut dp, &mut next);
     }
 
-    pi == p.len()
+    dp[tlen]
 }
 
 fn match_char_class(p: &[char], ch: char) -> Option<(bool, usize)> {
@@ -1145,6 +1310,7 @@ mod tests {
             WalkLimits {
                 max_files: 2,
                 max_file_bytes: 128,
+                ..WalkLimits::default()
             },
         )
         .expect("walk with custom limits");
@@ -1154,6 +1320,19 @@ mod tests {
         assert_eq!(res.stats.skipped_oversized, 1);
         assert_eq!(res.stats.skipped_over_limit, 1);
         assert!(res.stats.truncated_by_max_files);
+    }
+
+    #[test]
+    fn glob_match_is_linear_on_adversarial_double_stars() {
+        let pattern: Vec<char> = "**/**/**/**/**/**/**/**/**/**/**/target.rs".chars().collect();
+        let text: Vec<char> = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/miss.rs".chars().collect();
+        let start = std::time::Instant::now();
+        assert!(!glob_match_chars(&pattern, &text));
+        assert!(start.elapsed().as_millis() < 50);
+
+        let hit: Vec<char> = "a/b/c/target.rs".chars().collect();
+        assert!(glob_match_chars(&pattern, &hit));
+        assert!(glob_match_chars(&pattern, &"target.rs".chars().collect::<Vec<char>>()));
     }
 
     #[test]

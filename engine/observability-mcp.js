@@ -79,11 +79,11 @@ const WIRE_PERSONA_PREFIXES =
 const UNTRUSTED_FENCE_PREFIX_RE =
   /<\s*\/?\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>?/gi;
 const WIRE_TAG_CLOSED_RE = new RegExp(
-  `\\[(${WIRE_PERSONA_PREFIXES})-([A-Z0-9_-][^\\r\\n\\]]*)\\]`,
+  `\\[(${WIRE_PERSONA_PREFIXES})-([A-Z0-9_-][^\\r\\n\\[\\]]{0,512})\\]`,
   'gi'
 );
 const WIRE_TAG_UNCLOSED_RE = new RegExp(
-  `\\[(${WIRE_PERSONA_PREFIXES})-([A-Z0-9_-][^\\r\\n\\]]*)`,
+  `\\[(${WIRE_PERSONA_PREFIXES})-([A-Z0-9_-][^\\r\\n\\[\\]]{0,512})`,
   'gi'
 );
 
@@ -100,14 +100,14 @@ const PROVIDER_SECRET_PATTERNS = Object.freeze([
   ['Stripe live key', /\b(?:sk|rk|pk)_live_[0-9A-Za-z]{20,}\b/g],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/g],
   ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g],
-  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+)\b/g],
+  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+)\b/g],
   ['npm token', /\bnpm_[A-Za-z0-9]{20,}\b/g],
 ]);
 
 const AUTH_HEADER_LITERAL_RE =
-  /\b(Authorization|X-Api-Key|Api-Key|X-Auth-Token|X-Sentry-Auth|Cookie)\b\s*[:=]\s*((?:\$\{[^}\r\n]+\}|[^\r\n;"'}])+)/gi;
+  /\b(Authorization|X-Api-Key|Api-Key|X-Auth-Token|X-Sentry-Auth|Cookie)\b\s*[:=]\s*((?:\$\{[^}{$\r\n]{1,128}\}|[^\r\n;"'}$])+)/gi;
 const BEARER_OR_BASIC_LITERAL_RE =
-  /\b(Bearer|Basic|Token)\s+((?:\$\{[^}\s]+\}|[^\s"'`,;\[\]{}]+)+)/gi;
+  /\b(Bearer|Basic|Token)\s+((?:\$\{[^}{$\s]{1,128}\}|[^\s"'`,;\[\]{}$])+)/gi;
 const URL_USERINFO_RE = /(https?:\/\/)([^@/\s]+)@/gi;
 const URL_QUERY_SECRET_RE =
   /([?&](?:token|api_key|apikey|access_token|auth_token|secret|password|passwd|auth)=)([^&\s#"'`]+)/gi;
@@ -445,7 +445,7 @@ function isPlainObject(val) {
 
 function tokenizeIdentifier(name) {
   return String(name || '')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/(?<![A-Z])([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -457,9 +457,18 @@ function isEnvVarPlaceholderOnly(rawVal) {
   const trimmed = rawVal.trim();
   if (!trimmed) return false;
   // Reject any ${...} span that is not a strict ${UPPER_ENV_VAR} token (blocks ${TOKEN:-x}, ${TOKEN-x}, etc.)
-  const allBraces = trimmed.match(/\$\{[^}]*\}/g) || [];
-  if (allBraces.some((span) => !ENV_PLACEHOLDER_TOKEN_RE.test(span))) {
-    return false;
+  let pos = 0;
+  while (pos < trimmed.length) {
+    const start = trimmed.indexOf('${', pos);
+    if (start === -1) break;
+    const close = trimmed.indexOf('}', start + 2);
+    if (close === -1) return false;
+    const nested = trimmed.indexOf('${', start + 2);
+    if (nested !== -1 && nested < close) return false;
+    if (!ENV_PLACEHOLDER_TOKEN_RE.test(trimmed.slice(start, close + 1))) {
+      return false;
+    }
+    pos = close + 1;
   }
 
   const withoutScheme = trimmed.replace(/^(?:Bearer|Basic|Token|ApiKey|DSN)\s+/i, '').trim();
@@ -681,6 +690,8 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
   };
 
   // Recursive inspection for prototype pollution, secrets, headers, env maps, args, and local paths
+  const inspectBudget = { nodes: 0, maxNodes: 50000 };
+  const inspectSeen = new WeakSet();
   const inspectNode = (node, nodePath, depth, context = {}) => {
     if (depth > MAX_JSON_DEPTH) {
       pushViolation('CONFIG_DEPTH_EXCEEDED', nodePath, `Config nesting exceeds depth ${MAX_JSON_DEPTH}`);
@@ -695,6 +706,14 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
         );
       }
       return;
+    }
+    if (typeof node === 'object') {
+      if (inspectSeen.has(node)) return;
+      if (inspectBudget.nodes >= inspectBudget.maxNodes) {
+        pushViolation('CONFIG_DEPTH_EXCEEDED', nodePath, `Config node count exceeds ${inspectBudget.maxNodes}`);
+        return;
+      }
+      inspectBudget.nodes += 1;
     }
     if (typeof node !== 'string' && (context.requireEnvPlaceholder || context.isHeaderAuth)) {
       pushViolation(
@@ -734,70 +753,77 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
       }
       return;
     }
-    if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        const item = node[i];
-        if (context.isArgs && typeof item === 'string') {
-          const prefixMatch = SECRET_CLI_FLAG_PREFIX_RE.exec(item);
-          if (prefixMatch) {
-            const val = prefixMatch[1];
-            if (/^--?header=/i.test(item)) {
-              validateHeaderArgument(val, `${nodePath}[${i}]`);
-            } else if (!isEnvVarPlaceholderOnly(val)) {
-              pushViolation(
-                'INV16_EMBEDDED_SECRET',
-                `${nodePath}[${i}]`,
-                'CLI credential argument must use ${ENV_VAR} placeholder, never a literal'
-              );
-            }
-          } else if (/^-t(.+)$/.test(item)) {
-            const val = item.slice(2);
-            if (!isEnvVarPlaceholderOnly(val)) {
-              pushViolation(
-                'INV16_EMBEDDED_SECRET',
-                `${nodePath}[${i}]`,
-                'CLI -t credential argument must use ${ENV_VAR} placeholder, never a literal'
-              );
-            }
-          } else if (/^-H(.+)$/.test(item)) {
-            validateHeaderArgument(item.slice(2), `${nodePath}[${i}]`);
-          }
-          if (SECRET_CLI_FLAG_RE.test(item) && i + 1 < node.length) {
-            const nextVal = node[i + 1];
-            const isHeaderFlag = /^--?header$|^-H$/i.test(item);
-            if (typeof nextVal !== 'string') {
-              pushViolation(
-                'INV16_EMBEDDED_SECRET',
-                `${nodePath}[${i + 1}]`,
-                'CLI credential argument must be a string referencing ${ENV_VAR}'
-              );
-            } else if (isHeaderFlag) {
-              validateHeaderArgument(nextVal, `${nodePath}[${i + 1}]`);
-            } else if (!isEnvVarPlaceholderOnly(nextVal)) {
-              pushViolation(
-                'INV16_EMBEDDED_SECRET',
-                `${nodePath}[${i + 1}]`,
-                'CLI credential argument must use ${ENV_VAR} placeholder, never a literal'
-              );
-            }
-          }
-        }
-        inspectNode(item, `${nodePath}[${i}]`, depth + 1, { isArgs: false });
-      }
+    if (!node || typeof node !== 'object') {
       return;
     }
-    if (typeof node === 'object') {
-      for (const key of Object.keys(node)) {
-        if (DANGEROUS_KEYS.has(key)) {
-          pushViolation(
-            'PROTOTYPE_POLLUTION_REJECTED',
-            nodePath ? `${nodePath}.${key}` : key,
-            `Dangerous key "${key}" is forbidden`
-          );
-          continue;
+    inspectSeen.add(node);
+    try {
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i += 1) {
+          if (inspectBudget.nodes >= inspectBudget.maxNodes) break;
+          const item = node[i];
+          if (context.isArgs && typeof item === 'string') {
+            const prefixMatch = SECRET_CLI_FLAG_PREFIX_RE.exec(item);
+            if (prefixMatch) {
+              const val = prefixMatch[1];
+              if (/^--?header=/i.test(item)) {
+                validateHeaderArgument(val, `${nodePath}[${i}]`);
+              } else if (!isEnvVarPlaceholderOnly(val)) {
+                pushViolation(
+                  'INV16_EMBEDDED_SECRET',
+                  `${nodePath}[${i}]`,
+                  'CLI credential argument must use ${ENV_VAR} placeholder, never a literal'
+                );
+              }
+            } else if (/^-t(.+)$/.test(item)) {
+              const val = item.slice(2);
+              if (!isEnvVarPlaceholderOnly(val)) {
+                pushViolation(
+                  'INV16_EMBEDDED_SECRET',
+                  `${nodePath}[${i}]`,
+                  'CLI -t credential argument must use ${ENV_VAR} placeholder, never a literal'
+                );
+              }
+            } else if (/^-H(.+)$/.test(item)) {
+              validateHeaderArgument(item.slice(2), `${nodePath}[${i}]`);
+            }
+            if (SECRET_CLI_FLAG_RE.test(item) && i + 1 < node.length) {
+              const nextVal = node[i + 1];
+              const isHeaderFlag = /^--?header$|^-H$/i.test(item);
+              if (typeof nextVal !== 'string') {
+                pushViolation(
+                  'INV16_EMBEDDED_SECRET',
+                  `${nodePath}[${i + 1}]`,
+                  'CLI credential argument must be a string referencing ${ENV_VAR}'
+                );
+              } else if (isHeaderFlag) {
+                validateHeaderArgument(nextVal, `${nodePath}[${i + 1}]`);
+              } else if (!isEnvVarPlaceholderOnly(nextVal)) {
+                pushViolation(
+                  'INV16_EMBEDDED_SECRET',
+                  `${nodePath}[${i + 1}]`,
+                  'CLI credential argument must use ${ENV_VAR} placeholder, never a literal'
+                );
+              }
+            }
+          }
+          inspectNode(item, `${nodePath}[${i}]`, depth + 1, { isArgs: false });
         }
-        const childPath = nodePath ? `${nodePath}.${key}` : key;
-        const val = node[key];
+        return;
+      }
+      if (typeof node === 'object') {
+        for (const key of Object.keys(node)) {
+          if (inspectBudget.nodes >= inspectBudget.maxNodes) break;
+          if (DANGEROUS_KEYS.has(key)) {
+            pushViolation(
+              'PROTOTYPE_POLLUTION_REJECTED',
+              nodePath ? `${nodePath}.${key}` : key,
+              `Dangerous key "${key}" is forbidden`
+            );
+            continue;
+          }
+          const childPath = nodePath ? `${nodePath}.${key}` : key;
+          const val = node[key];
         const lowerKey = key.toLowerCase();
         const isEnvBlock = lowerKey === 'env';
         const isHeadersBlock = lowerKey === 'headers';
@@ -852,6 +878,9 @@ function validateSingleConnector(config, options = {}, fieldPrefix = '') {
         }
         inspectNode(val, childPath, depth + 1, childContext);
       }
+    }
+    } finally {
+      inspectSeen.delete(node);
     }
   };
 
@@ -1254,7 +1283,7 @@ function scrubUntrustedSecrets(text, stats) {
     const norm = normalizeUnicode(dec);
     return Boolean(findSensitiveMatch(norm) || detectEmbeddedSecretReason(norm));
   };
-  out = out.replace(/[A-Za-z0-9+/_-]{12,}={0,2}/g, (tok) => {
+  out = out.replace(/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{12,16384}={0,2}/g, (tok) => {
     if (hasEncodedSecret(tok)) {
       stats.secretsScrubbed += 1;
       return '[redacted-secret]';
@@ -1416,21 +1445,30 @@ function truncateUtf8ToByteBudget(text, maxBytes) {
   return chars.slice(0, lo).join('');
 }
 
-function boundJsonDepth(val, maxDepth = 32, depth = 0, seen = new WeakSet()) {
+function boundJsonDepth(
+  val,
+  maxDepth = 32,
+  depth = 0,
+  seen = new WeakSet(),
+  budget = { nodes: 0, maxNodes: 50000 }
+) {
   if (val === null || typeof val !== 'object') return val;
   if (val instanceof Date || Buffer.isBuffer(val)) return val;
   if (seen.has(val)) return '[Circular]';
   if (depth >= maxDepth) return '[max-depth-exceeded]';
+  if (budget.nodes >= budget.maxNodes) return '[node-limit-exceeded]';
+  budget.nodes += 1;
   seen.add(val);
   try {
     if (Array.isArray(val)) {
-      return val.map((item) => boundJsonDepth(item, maxDepth, depth + 1, seen));
+      return val.map((item) => boundJsonDepth(item, maxDepth, depth + 1, seen, budget));
     }
     const out = {};
     for (const key of Object.keys(val)) {
       if (DANGEROUS_KEYS.has(key)) continue;
+      if (budget.nodes >= budget.maxNodes) break;
       Object.defineProperty(out, key, {
-        value: boundJsonDepth(val[key], maxDepth, depth + 1, seen),
+        value: boundJsonDepth(val[key], maxDepth, depth + 1, seen, budget),
         enumerable: true,
         writable: true,
         configurable: true,
@@ -1538,14 +1576,23 @@ function unwrapFencedPayload(input) {
   }
 
   const trimmed = text.trim();
-  const fenceMatch =
-    /^<untrusted_external_human_data\s+source="([A-Za-z0-9][A-Za-z0-9._:-]{0,63})">\s*\n?([\s\S]*?)\n?<\/untrusted_external_human_data>$/i.exec(
+  const openMatch =
+    /^<untrusted_external_human_data\s+source="([A-Za-z0-9][A-Za-z0-9._:-]{0,63})">[ \t]*\r?\n?/i.exec(
       trimmed
     );
-  const inner = fenceMatch ? fenceMatch[2] : text;
-  if (fenceMatch && !source) source = sanitizeSourceId(fenceMatch[1]);
+  const closeFence = '</untrusted_external_human_data>';
+  let inner = text;
+  if (openMatch && trimmed.toLowerCase().endsWith(closeFence)) {
+    inner = trimmed.slice(openMatch[0].length, trimmed.length - closeFence.length);
+    if (inner.endsWith('\n')) inner = inner.slice(0, -1);
+    if (!source) source = sanitizeSourceId(openMatch[1]);
+  }
 
-  const cleanInner = inner.replace(/\n\.\.\.\[truncated\]\s*$/, '').trim();
+  let cleanInner = inner.trimEnd();
+  if (cleanInner.endsWith('\n...[truncated]')) {
+    cleanInner = cleanInner.slice(0, -'\n...[truncated]'.length);
+  }
+  cleanInner = cleanInner.trim();
   if (cleanInner.startsWith('{') || cleanInner.startsWith('[')) {
     try {
       const parsed = JSON.parse(cleanInner);

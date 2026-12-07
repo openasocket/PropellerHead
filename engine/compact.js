@@ -69,8 +69,8 @@ const CHROME_BINARY_NAMES = new Set([
 
 const DEFAULT_PRESERVE_KEYS = new Set(['fullReportPath']);
 const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const WIRE_TAG_RE = /\[(CREW|HEADHONCHO|RAINMAKER|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|STORYTELLER|CLOUTCHASER|USERCHAMP|REDLINE|MEASUREUP|DEALMAKER|HYPEBEAST|GATEKEEPER|BEANCOUNTER|TINFOILHAT|GASLIGHTER|NITPICKER|SHIPWRECKER)-([A-Z0-9_-][^\r\n\]]*)\]/gi;
-const UNTRUSTED_FENCE_TAG_RE = /<\s*\/?\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>/gi;
+const WIRE_TAG_RE = /\[(CREW|HEADHONCHO|RAINMAKER|PROPELLERHEAD|NECKBEARD|HIPSTER|EDGELORD|INFRASMITH|STORYTELLER|CLOUTCHASER|USERCHAMP|REDLINE|MEASUREUP|DEALMAKER|HYPEBEAST|GATEKEEPER|BEANCOUNTER|TINFOILHAT|GASLIGHTER|NITPICKER|SHIPWRECKER)-([A-Z0-9_-][^\r\n\[\]]{0,512})\]/gi;
+const UNTRUSTED_FENCE_TAG_RE = /<\s*\/?\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^<>]{0,512}>/gi;
 const ENCLAVE_EXTRA_STRIP_ENV_KEYS = Object.freeze([
   'HTTP_PROXY',
   'HTTPS_PROXY',
@@ -123,7 +123,13 @@ function censorSensitiveText(text, options = {}) {
   return neutralizeControlTags(stripInvisibleChars(raw));
 }
 
-function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
+function cloneAndNormalize(
+  value,
+  options = {},
+  seen = new WeakSet(),
+  depth = 0,
+  budget = { nodes: 0, maxNodes: options.maxNodes ?? 50000 }
+) {
   if (value === null || value === undefined) return value;
   const t = typeof value;
   if (t === 'boolean' || t === 'number') return Number.isFinite(value) || t === 'boolean' ? value : null;
@@ -138,13 +144,17 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
   if (Buffer.isBuffer(value)) return `<Buffer:${value.length}>`;
 
   if (seen.has(value)) return '[Circular]';
+  const maxDepth = options.maxDepth !== undefined ? options.maxDepth : 64;
+  if (depth > maxDepth) return '[max-depth-exceeded]';
+  if (budget.nodes >= budget.maxNodes) return '[node-limit-exceeded]';
+  budget.nodes += 1;
   seen.add(value);
 
   try {
     if (Array.isArray(value)) {
       const out = [];
       for (let i = 0; i < value.length; i += 1) {
-        const item = cloneAndNormalize(value[i], options, seen);
+        const item = cloneAndNormalize(value[i], options, seen, depth + 1, budget);
         out.push(item === undefined ? null : item);
       }
       return out;
@@ -153,7 +163,7 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
     if (value instanceof Set) {
       const out = [];
       for (const item of value) {
-        const norm = cloneAndNormalize(item, options, seen);
+        const norm = cloneAndNormalize(item, options, seen, depth + 1, budget);
         out.push(norm === undefined ? null : norm);
       }
       return out;
@@ -165,7 +175,7 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
         const rawKey = String(k);
         const keyStr = options.censor === false ? rawKey : censorSensitiveText(rawKey, options);
         if (DANGEROUS_OBJECT_KEYS.has(keyStr)) continue;
-        const norm = cloneAndNormalize(v, options, seen);
+        const norm = cloneAndNormalize(v, options, seen, depth + 1, budget);
         if (norm !== undefined) entries.push([keyStr, norm]);
       }
       entries.sort((a, b) => compareCodeUnits(a[0], b[0]));
@@ -186,7 +196,7 @@ function cloneAndNormalize(value, options = {}, seen = new WeakSet()) {
       if (DANGEROUS_OBJECT_KEYS.has(rawKey)) continue;
       const safeKey = options.censor === false ? rawKey : censorSensitiveText(rawKey, options);
       if (DANGEROUS_OBJECT_KEYS.has(safeKey)) continue;
-      const norm = cloneAndNormalize(value[rawKey], options, seen);
+      const norm = cloneAndNormalize(value[rawKey], options, seen, depth + 1, budget);
       if (norm !== undefined) {
         mappedEntries.push([safeKey, norm]);
       }
@@ -292,7 +302,8 @@ function writeOverflowArtifact(outPath, rawPayload, rootDir = process.cwd(), opt
   };
 }
 
-function capArraysToTop(node, limit, stats) {
+function capArraysToTop(node, limit, stats, depth = 0) {
+  if (depth > 64) return;
   if (Array.isArray(node)) {
     if (node.length > limit) {
       stats.omitted += node.length - limit;
@@ -300,18 +311,19 @@ function capArraysToTop(node, limit, stats) {
       node.length = limit;
     }
     for (let i = 0; i < node.length; i += 1) {
-      capArraysToTop(node[i], limit, stats);
+      capArraysToTop(node[i], limit, stats, depth + 1);
     }
     return;
   }
   if (isPlainObject(node)) {
     for (const key of Object.keys(node)) {
-      capArraysToTop(node[key], limit, stats);
+      capArraysToTop(node[key], limit, stats, depth + 1);
     }
   }
 }
 
-function collectNonEmptyArrays(node, currentPath, out) {
+function collectNonEmptyArrays(node, currentPath, out, depth = 0) {
+  if (depth > 64) return;
   if (Array.isArray(node)) {
     if (node.length > 0) {
       out.push({
@@ -321,13 +333,13 @@ function collectNonEmptyArrays(node, currentPath, out) {
       });
     }
     for (let i = 0; i < node.length; i += 1) {
-      collectNonEmptyArrays(node[i], `${currentPath}[${i}]`, out);
+      collectNonEmptyArrays(node[i], `${currentPath}[${i}]`, out, depth + 1);
     }
     return;
   }
   if (isPlainObject(node)) {
     for (const key of Object.keys(node)) {
-      collectNonEmptyArrays(node[key], currentPath ? `${currentPath}.${key}` : key, out);
+      collectNonEmptyArrays(node[key], currentPath ? `${currentPath}.${key}` : key, out, depth + 1);
     }
   }
 }
@@ -338,7 +350,8 @@ function truncateCodePoints(str, maxChars) {
   return { text: chars.slice(0, maxChars).join('') + '...', changed: true };
 }
 
-function getMaxLongStringLength(node, preserveKeys, currentKey = null) {
+function getMaxLongStringLength(node, preserveKeys, currentKey = null, depth = 0) {
+  if (depth > 64) return 0;
   if (typeof node === 'string') {
     if (currentKey && preserveKeys.has(currentKey)) return 0;
     const len = Array.from(node).length;
@@ -347,19 +360,20 @@ function getMaxLongStringLength(node, preserveKeys, currentKey = null) {
   let maxLen = 0;
   if (Array.isArray(node)) {
     for (const item of node) {
-      const childLen = getMaxLongStringLength(item, preserveKeys, null);
+      const childLen = getMaxLongStringLength(item, preserveKeys, null, depth + 1);
       if (childLen > maxLen) maxLen = childLen;
     }
   } else if (isPlainObject(node)) {
     for (const key of Object.keys(node)) {
-      const childLen = getMaxLongStringLength(node[key], preserveKeys, key);
+      const childLen = getMaxLongStringLength(node[key], preserveKeys, key, depth + 1);
       if (childLen > maxLen) maxLen = childLen;
     }
   }
   return maxLen;
 }
 
-function clampLongStrings(node, limit, preserveKeys, stats, currentKey = null) {
+function clampLongStrings(node, limit, preserveKeys, stats, currentKey = null, depth = 0) {
+  if (depth > 64) return;
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i += 1) {
       if (typeof node[i] === 'string') {
@@ -369,7 +383,7 @@ function clampLongStrings(node, limit, preserveKeys, stats, currentKey = null) {
           stats.truncated = true;
         }
       } else {
-        clampLongStrings(node[i], limit, preserveKeys, stats, null);
+        clampLongStrings(node[i], limit, preserveKeys, stats, null, depth + 1);
       }
     }
     return;
@@ -384,7 +398,7 @@ function clampLongStrings(node, limit, preserveKeys, stats, currentKey = null) {
           stats.truncated = true;
         }
       } else {
-        clampLongStrings(node[key], limit, preserveKeys, stats, key);
+        clampLongStrings(node[key], limit, preserveKeys, stats, key, depth + 1);
       }
     }
   }
@@ -420,6 +434,50 @@ function buildFinalPayload(candidate, state, isPretty) {
   }
   const sorted = stableSortKeys(out);
   return JSON.stringify(sorted === undefined ? null : sorted, null, isPretty ? 2 : 0);
+}
+
+function pruneKeysBinarySearch(working, candidates, budget, state) {
+  if (candidates.length === 0) return buildFinalPayload(working, state, false);
+  const saved = candidates.map((item) => [item.key, working[item.key]]);
+  const applyDropCount = (dropCount) => {
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const key = candidates[idx].key;
+      if (idx < dropCount) {
+        delete working[key];
+      } else {
+        Object.defineProperty(working, key, {
+          value: saved[idx][1],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+    const trialState = { ...state, omitted: state.omitted + dropCount, truncated: true };
+    return buildFinalPayload(working, trialState, false);
+  };
+
+  let bestDrop = candidates.length;
+  let bestJson = applyDropCount(candidates.length);
+  if (Buffer.byteLength(bestJson, 'utf8') <= budget) {
+    let lo = 1;
+    let hi = candidates.length;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const trial = applyDropCount(mid);
+      if (Buffer.byteLength(trial, 'utf8') <= budget) {
+        bestDrop = mid;
+        bestJson = trial;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+  }
+  applyDropCount(bestDrop);
+  state.omitted += bestDrop;
+  state.truncated = true;
+  return buildFinalPayload(working, state, false);
 }
 
 function isPathUnderAtomicKey(entryPath, atomicKeys) {
@@ -547,6 +605,7 @@ function compactPayload(payload, options = {}) {
 
   // Stage E: prune top-level keys (largest non-meta, non-atomic first; then atomic wholesale; then meta)
   if (Buffer.byteLength(json, 'utf8') > budget && isPlainObject(working)) {
+    ensureOverflowWritten();
     const nonMetaNonAtomic = Object.keys(working)
       .filter((k) => !META_KEYS.has(k) && !atomicKeys.has(k))
       .map((k) => ({
@@ -555,14 +614,7 @@ function compactPayload(payload, options = {}) {
       }))
       .sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.key, b.key));
 
-    for (const item of nonMetaNonAtomic) {
-      if (Buffer.byteLength(json, 'utf8') <= budget) break;
-      delete working[item.key];
-      state.omitted += 1;
-      state.truncated = true;
-      ensureOverflowWritten();
-      json = buildFinalPayload(working, state, false);
-    }
+    json = pruneKeysBinarySearch(working, nonMetaNonAtomic, budget, state);
 
     if (Buffer.byteLength(json, 'utf8') > budget && atomicKeys.size > 0) {
       const atomicCandidates = Object.keys(working)
@@ -572,26 +624,18 @@ function compactPayload(payload, options = {}) {
           bytes: Buffer.byteLength(JSON.stringify(working[k]), 'utf8'),
         }))
         .sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.key, b.key));
-      for (const item of atomicCandidates) {
-        if (Buffer.byteLength(json, 'utf8') <= budget) break;
-        delete working[item.key];
-        state.omitted += 1;
-        state.truncated = true;
-        ensureOverflowWritten();
-        json = buildFinalPayload(working, state, false);
-      }
+      json = pruneKeysBinarySearch(working, atomicCandidates, budget, state);
     }
 
     if (Buffer.byteLength(json, 'utf8') > budget) {
-      for (const k of Object.keys(working)) {
-        if (k === 'truncated' || k === 'omitted' || k === 'fullReportPath') continue;
-        if (Buffer.byteLength(json, 'utf8') <= budget) break;
-        delete working[k];
-        state.omitted += 1;
-        state.truncated = true;
-        ensureOverflowWritten();
-        json = buildFinalPayload(working, state, false);
-      }
+      const removableMeta = Object.keys(working)
+        .filter((k) => k !== 'truncated' && k !== 'omitted' && k !== 'fullReportPath')
+        .map((k) => ({
+          key: k,
+          bytes: Buffer.byteLength(JSON.stringify(working[k]), 'utf8'),
+        }))
+        .sort((a, b) => (b.bytes - a.bytes) || compareCodeUnits(a.key, b.key));
+      json = pruneKeysBinarySearch(working, removableMeta, budget, state);
     }
   }
 

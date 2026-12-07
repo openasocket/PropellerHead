@@ -946,7 +946,7 @@ pub fn compact_json_payload(
         }
     }
 
-    // Stage E: prune non-meta top-level fields largest-first if still over budget.
+    // Stage E: prune non-meta top-level fields largest-first via binary search if still over budget.
     if serialized.len() > budget {
         let meta_keys = [
             "ok",
@@ -968,14 +968,37 @@ pub fn compact_json_payload(
             .unwrap_or_default();
         removable.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-        for (_, key) in removable {
-            if serialized.len() <= budget {
-                break;
+        if !removable.is_empty() {
+            let mut low = 1usize;
+            let mut high = removable.len();
+            let mut best_k = removable.len();
+            while low <= high {
+                let mid = low + (high - low) / 2;
+                let mut candidate = working.clone();
+                if let Some(root_obj) = candidate.as_obj_mut() {
+                    for (_, key) in &removable[..mid] {
+                        root_obj.remove(key);
+                    }
+                }
+                let candidate_serialized = serialize_with_truncation_meta(
+                    &candidate,
+                    true,
+                    omitted + mid,
+                    full_report_path.as_deref(),
+                );
+                if candidate_serialized.len() <= budget {
+                    best_k = mid;
+                    high = mid - 1;
+                } else {
+                    low = mid + 1;
+                }
             }
             if let Some(root_obj) = working.as_obj_mut() {
-                root_obj.remove(&key);
+                for (_, key) in &removable[..best_k] {
+                    root_obj.remove(key);
+                }
             }
-            omitted += 1;
+            omitted += best_k;
             truncated = true;
             serialized = serialize_with_truncation_meta(
                 &working,
@@ -1419,5 +1442,29 @@ mod tests {
         assert!(execute_request(&bad_req).is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compact_stage_e_handles_many_top_level_keys_fast() {
+        let mut obj = BTreeMap::new();
+        obj.insert("ok".to_string(), JsonVal::Bool(true));
+        obj.insert("schema".to_string(), JsonVal::from("test"));
+        for i in 0..1000usize {
+            obj.insert(format!("k_{i:04}"), JsonVal::from("x".repeat(24)));
+        }
+        let payload = JsonVal::Obj(obj);
+        let opts = CompactOptions {
+            max_bytes: 2048,
+            top: None,
+            resolved_root: None,
+            out_rel_path: None,
+            trailing_newline: false,
+        };
+        let start = std::time::Instant::now();
+        let compacted = compact_json_payload(&payload, &opts).expect("compact succeeds");
+        assert!(compacted.json.len() <= 2048);
+        assert!(compacted.truncated);
+        assert!(compacted.omitted > 900);
+        assert!(start.elapsed().as_millis() < 250);
     }
 }

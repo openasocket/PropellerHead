@@ -41,7 +41,7 @@ const BUCKETS = Object.freeze(['preferences', 'insights', 'learned-skills', 'dea
 const PROTECTED_WRITE_BUCKETS = new Set(['preferences', 'learned-skills']);
 
 const UNTRUSTED_PAYLOAD_RE =
-  /<\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>/i;
+  /<\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^<>]{0,512}>/i;
 
 const UNTRUSTED_SOURCES = new Set([
   'external-human',
@@ -56,7 +56,7 @@ const REGULATED_MARKING_RE =
   /(?:^|[^A-Za-z0-9_])(?:CUI\/\/|(?:ITAR|HIPAA-PHI|PCI-PAN)(?![A-Za-z0-9_]))/i;
 
 const HARDCODED_SECRET_RE =
-  /(?:-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/;
+  /(?:-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/;
 
 const BUCKET_CAPS = Object.freeze({
   preferences: 24,
@@ -167,20 +167,32 @@ function assertContainedPath(parentDir, targetPath, label = 'path', allowEqual =
   return resolvedTarget;
 }
 
-function collectStrings(value, out = [], depth = 0) {
-  if (depth > 8 || value === null || value === undefined) return out;
+function collectStrings(value, out = [], depth = 0, seen = new WeakSet(), budget = { nodes: 0, maxNodes: 10000 }) {
+  if (depth > 8 || value === null || value === undefined || budget.nodes >= budget.maxNodes) return out;
   if (typeof value === 'string') {
     out.push(value);
     return out;
   }
-  if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, out, depth + 1);
-    return out;
-  }
   if (typeof value === 'object') {
-    for (const key of Object.keys(value)) {
-      out.push(key);
-      collectStrings(value[key], out, depth + 1);
+    if (seen.has(value)) return out;
+    budget.nodes += 1;
+    if (budget.nodes >= budget.maxNodes) return out;
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (budget.nodes >= budget.maxNodes) break;
+          collectStrings(item, out, depth + 1, seen, budget);
+        }
+        return out;
+      }
+      for (const key of Object.keys(value)) {
+        if (budget.nodes >= budget.maxNodes) break;
+        out.push(key);
+        collectStrings(value[key], out, depth + 1, seen, budget);
+      }
+    } finally {
+      seen.delete(value);
     }
   }
   return out;

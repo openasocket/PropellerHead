@@ -8,8 +8,18 @@ const fs = require('fs');
 const path = require('path');
 
 const {
+  DEFAULT_MAX_WALK_DEPTH,
+  DEFAULT_MAX_TOTAL_BYTES,
+  DEFAULT_SCAN_TIMEOUT_MS,
+  dirInodeKey,
+  isLockfilePath,
+  isMinifiedFilename,
+  isBinaryBuffer,
+  isMinifiedText,
+  createDeadline,
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
+  readRegularFileBytesBounded,
   readRegularFileBounded,
 } = require('../lib/fs-safe');
 const {
@@ -163,9 +173,9 @@ const SYMPTOM_TRAP_RULES = Object.freeze([
 // Constructed dynamically so static policy audits for literal Math random calls never false-positive.
 const MATH_RANDOM_CALL_RE = new RegExp('\\bMath' + '\\.random\\s*\\(', 'g');
 
-const JS_EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\)\s*)?\{\s*\}/g;
+const JS_EMPTY_CATCH_RE = /\bcatch\s*(?:\([^()\r\n]{0,128}\)\s*)?\{\s*\}/g;
 const JS_SWALLOWED_PROMISE_CATCH_RE =
-  /\.catch\s*\(\s*(?:(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*(?:\{\s*\}|undefined|null|void\s+0)|function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{\s*\})\s*\)/g;
+  /\.catch\s*\(\s*(?:(?:\([^()\r\n]{0,128}\)|[A-Za-z_$][\w$]*)\s*=>\s*(?:\{\s*\}|undefined|null|void\s+0)|function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^()\r\n]{0,128}\)\s*\{\s*\})\s*\)/g;
 const PY_EMPTY_EXCEPT_RE = /^[ \t]*except\b[^\r\n]*:[ \t]*(?:\r?\n[ \t]+pass\b|[ \t]+pass\b)/gm;
 
 const HARDCODED_PORT_COLON_RE = /:(1420|3000|5173)\b/g;
@@ -633,6 +643,14 @@ function assertSafeRegexPattern(rawExpr, flags = '') {
   const parenStack = [];
   let inCharClass = false;
   let wildcardQuantifiers = 0;
+  let lastWildKind = null;
+  const markParenQuantifiers = (q) => {
+    if (q && q.repeating && parenStack.length > 0) {
+      for (const frame of parenStack) {
+        frame.hasQuantifier = true;
+      }
+    }
+  };
 
   for (let i = 0; i < rawExpr.length; i += 1) {
     const ch = rawExpr[i];
@@ -641,16 +659,26 @@ function assertSafeRegexPattern(rawExpr, flags = '') {
       i += 1;
       if (!inCharClass && /[sSwWdD]/.test(esc)) {
         const q = readQuantifierAt(rawExpr, i + 1);
+        markParenQuantifiers(q);
         if (q && q.unbounded) {
           wildcardQuantifiers += 1;
+          const kind = esc.toLowerCase();
+          if (lastWildKind === kind || lastWildKind === 'dot') {
+            throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing adjacent overlapping unbounded quantifiers in regex');
+          }
+          lastWildKind = kind;
+          i = q.nextIndex - 1;
+          continue;
         }
       }
+      lastWildKind = null;
       continue;
     }
     if (inCharClass) {
       if (ch === ']') {
         inCharClass = false;
         const q = readQuantifierAt(rawExpr, i + 1);
+        markParenQuantifiers(q);
         if (q && q.unbounded) {
           wildcardQuantifiers += 1;
         }
@@ -659,18 +687,22 @@ function assertSafeRegexPattern(rawExpr, flags = '') {
     }
     if (ch === '[') {
       inCharClass = true;
+      lastWildKind = null;
       continue;
     }
     if (ch === '(') {
       parenStack.push({ hasQuantifier: false, hasAlt: false });
+      lastWildKind = null;
       continue;
     }
     if (ch === '|' && parenStack.length > 0) {
       parenStack[parenStack.length - 1].hasAlt = true;
+      lastWildKind = null;
       continue;
     }
     if (ch === ')' && parenStack.length > 0) {
       const frame = parenStack.pop();
+      lastWildKind = null;
       const q = readQuantifierAt(rawExpr, i + 1);
       if (q) {
         if (q.repeating && (frame.hasQuantifier || frame.hasAlt)) {
@@ -690,19 +722,24 @@ function assertSafeRegexPattern(rawExpr, flags = '') {
     }
     if (ch === '.') {
       const q = readQuantifierAt(rawExpr, i + 1);
+      markParenQuantifiers(q);
       if (q && q.unbounded) {
         wildcardQuantifiers += 1;
+        if (lastWildKind !== null) {
+          throw makeVariantError('VARIANT_UNSAFE_REGEX', 'Refusing adjacent overlapping unbounded quantifiers in regex');
+        }
+        lastWildKind = 'dot';
+        i = q.nextIndex - 1;
+        continue;
       }
+      lastWildKind = null;
       continue;
     }
     if ((ch === '+' || ch === '*' || ch === '{') && parenStack.length > 0) {
       const q = readQuantifierAt(rawExpr, i);
-      if (q && q.repeating) {
-        for (const frame of parenStack) {
-          frame.hasQuantifier = true;
-        }
-      }
+      markParenQuantifiers(q);
     }
+    lastWildKind = null;
   }
 
   if (wildcardQuantifiers > 3) {
@@ -929,13 +966,23 @@ function collectScopedFiles(rootDir, options = {}) {
   }
 
   const maxFiles = options.maxFiles !== undefined ? options.maxFiles : DEFAULT_MAX_FILES;
+  const maxDepth =
+    Number.isInteger(options.maxDepth) && options.maxDepth >= 0
+      ? options.maxDepth
+      : DEFAULT_MAX_WALK_DEPTH;
+  const deadline = options.deadline || createDeadline(options.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS);
   const explicitPaths = Array.isArray(options.paths) ? options.paths : [];
   const activeFlowModules = options.activeFlowModules instanceof Set ? options.activeFlowModules : null;
   const seenRel = new Set();
+  const visitedDirs = new Set();
+  const rootKey = dirInodeKey(rootStat);
+  if (rootKey) visitedDirs.add(rootKey);
   const files = [];
   let symlinksSkipped = 0;
+  let timedOut = false;
 
   const pushFile = (absPath) => {
+    if (isLockfilePath(absPath) || isMinifiedFilename(absPath)) return;
     const rel = normalizeRepoRelPath(absPath, resolvedRoot);
     if (!rel || seenRel.has(rel)) return;
     if (activeFlowModules && activeFlowModules.size > 0 && !fileMatchesFlowModule(rel, activeFlowModules)) {
@@ -950,10 +997,15 @@ function collectScopedFiles(rootDir, options = {}) {
     });
   };
 
-  const walkDir = (dirAbs) => {
-    const stack = [dirAbs];
+  const walkDir = (dirAbs, baseDepth = 0) => {
+    const stack = [{ dir: dirAbs, depth: baseDepth }];
     while (stack.length > 0 && files.length < maxFiles) {
-      const curDir = stack.pop();
+      if (deadline.isExpired()) {
+        timedOut = true;
+        break;
+      }
+      const { dir: curDir, depth } = stack.pop();
+      if (depth > maxDepth) continue;
       let entries;
       try {
         entries = fs.readdirSync(curDir, { withFileTypes: true });
@@ -962,6 +1014,10 @@ function collectScopedFiles(rootDir, options = {}) {
       }
       entries.sort((a, b) => compareCodeUnits(a.name, b.name));
       for (const entry of entries) {
+        if (deadline.isExpired()) {
+          timedOut = true;
+          break;
+        }
         const childAbs = path.join(curDir, entry.name);
         if (entry.isSymbolicLink()) {
           symlinksSkipped += 1;
@@ -978,11 +1034,15 @@ function collectScopedFiles(rootDir, options = {}) {
           continue;
         }
         if (st.isDirectory()) {
-          if (IGNORED_DIRS.has(entry.name)) continue;
-          stack.push(childAbs);
+          if (IGNORED_DIRS.has(entry.name) || depth + 1 > maxDepth) continue;
+          const key = dirInodeKey(st);
+          if (key && visitedDirs.has(key)) continue;
+          if (key) visitedDirs.add(key);
+          stack.push({ dir: childAbs, depth: depth + 1 });
           continue;
         }
         if (!st.isFile()) continue;
+        if (isLockfilePath(entry.name) || isMinifiedFilename(entry.name)) continue;
         const ext = path.extname(entry.name).toLowerCase();
         if (!CODE_EXTENSIONS.has(ext)) continue;
         pushFile(childAbs);
@@ -993,6 +1053,10 @@ function collectScopedFiles(rootDir, options = {}) {
 
   if (explicitPaths.length > 0) {
     for (const rawTarget of explicitPaths) {
+      if (deadline.isExpired()) {
+        timedOut = true;
+        break;
+      }
       if (typeof rawTarget !== 'string' || !rawTarget.trim() || /[\r\n\0]/.test(rawTarget)) {
         throw makeVariantError('VARIANT_INVALID_PATH', `Invalid target path: ${String(rawTarget)}`);
       }
@@ -1014,7 +1078,9 @@ function collectScopedFiles(rootDir, options = {}) {
         throw makeVariantError('VARIANT_PATH_MISSING', `Target path does not exist: ${rawTarget}`);
       }
       if (targetStat.isDirectory()) {
-        walkDir(absTarget);
+        const tKey = dirInodeKey(targetStat);
+        if (tKey) visitedDirs.add(tKey);
+        walkDir(absTarget, 0);
       } else if (targetStat.isFile()) {
         pushFile(absTarget);
       } else {
@@ -1022,11 +1088,11 @@ function collectScopedFiles(rootDir, options = {}) {
       }
     }
   } else {
-    walkDir(resolvedRoot);
+    walkDir(resolvedRoot, 0);
   }
 
   files.sort((a, b) => compareCodeUnits(a.rel, b.rel));
-  return { files, symlinksSkipped };
+  return { files, symlinksSkipped, timedOut };
 }
 
 function parseAstGrepJsonOutput(stdoutText) {
@@ -1418,7 +1484,9 @@ function scanVariants(options = {}) {
 
   const maxBytes = options.maxBytes !== undefined ? options.maxBytes : MAX_OUTPUT_BYTES;
   const maxFileBytes = options.maxFileBytes !== undefined ? options.maxFileBytes : DEFAULT_MAX_FILE_BYTES;
+  const maxTotalBytes = options.maxTotalBytes !== undefined ? options.maxTotalBytes : DEFAULT_MAX_TOTAL_BYTES;
   const maxFiles = options.maxFiles !== undefined ? options.maxFiles : DEFAULT_MAX_FILES;
+  const deadline = createDeadline(options.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS);
 
   let compiledRegex = null;
   if (regexExpr) {
@@ -1456,9 +1524,11 @@ function scanVariants(options = {}) {
     }
   }
 
-  const { files, symlinksSkipped } = collectScopedFiles(resolvedRoot, {
+  const { files, symlinksSkipped, timedOut: walkTimedOut } = collectScopedFiles(resolvedRoot, {
     paths: options.paths,
     maxFiles,
+    maxDepth: options.maxDepth,
+    deadline,
     activeFlowModules,
   });
 
@@ -1471,7 +1541,7 @@ function scanVariants(options = {}) {
   let astGrepMeta = { used: false, status: pattern ? 'not-run' : 'unused', bin: null };
   let engine = symptomTraps && !pattern && !regexExpr ? 'node-static' : 'node-fallback';
 
-  if (pattern) {
+  if (pattern && !walkTimedOut && !deadline.isExpired()) {
     astGrepMeta = runAstGrepCli(pattern, files, {
       rootDir: resolvedRoot,
       noCli,
@@ -1479,7 +1549,7 @@ function scanVariants(options = {}) {
       lang: options.lang,
       ignoreCase: options.ignoreCase === true,
       env: options.env,
-      timeoutMs: options.timeoutMs,
+      timeoutMs: options.timeoutMs !== undefined ? options.timeoutMs : deadline.remainingMs(),
     });
     if (astGrepMeta.used) {
       engine = symptomTraps ? 'ast-grep+node-static' : 'ast-grep';
@@ -1492,12 +1562,23 @@ function scanVariants(options = {}) {
   const needFileReads = symptomTraps || Boolean(regexExpr) || (Boolean(pattern) && !astGrepMeta.used);
   let filesRead = 0;
   let filesSkippedOversized = 0;
+  let filesSkippedBinary = 0;
+  let filesSkippedMinified = 0;
+  let totalBytesRead = 0;
+  let timedOut = Boolean(walkTimedOut);
 
   if (needFileReads) {
     for (const fileEntry of files) {
-      let sourceText;
+      if (deadline.isExpired()) {
+        timedOut = true;
+        break;
+      }
+      if (totalBytesRead >= maxTotalBytes) {
+        break;
+      }
+      let rawBuf;
       try {
-        sourceText = readRegularFileBounded(fileEntry.abs, maxFileBytes, 'source file', resolvedRoot);
+        rawBuf = readRegularFileBytesBounded(fileEntry.abs, maxFileBytes, 'source file', resolvedRoot);
       } catch (err) {
         const wrapped = wrapFsError(err, 'VARIANT_READ_ERROR');
         if (wrapped.code === 'VARIANT_FILE_TOO_LARGE') {
@@ -1505,6 +1586,16 @@ function scanVariants(options = {}) {
           continue;
         }
         throw wrapped;
+      }
+      totalBytesRead += rawBuf.length;
+      if (isBinaryBuffer(rawBuf)) {
+        filesSkippedBinary += 1;
+        continue;
+      }
+      const sourceText = rawBuf.toString('utf8');
+      if (isMinifiedText(sourceText)) {
+        filesSkippedMinified += 1;
+        continue;
       }
       filesRead += 1;
 
@@ -1544,6 +1635,9 @@ function scanVariants(options = {}) {
     filesScanned: files.length,
     filesRead,
     ...(filesSkippedOversized > 0 ? { filesSkippedOversized } : {}),
+    ...(filesSkippedBinary > 0 ? { filesSkippedBinary } : {}),
+    ...(filesSkippedMinified > 0 ? { filesSkippedMinified } : {}),
+    ...(timedOut ? { timedOut: true } : {}),
     symlinksSkipped,
     flowsScoped,
     totalMatches,
@@ -1628,11 +1722,24 @@ function scanVariants(options = {}) {
     };
   };
 
-  while (
-    candidateVariants.length > 0 &&
-    Buffer.byteLength(`${JSON.stringify(makeCandidate(candidateVariants))}\n`, 'utf8') > maxBytes
-  ) {
-    candidateVariants.pop();
+  const fitsMaxBytes = (count) => {
+    const slice = count === candidateVariants.length ? candidateVariants : candidateVariants.slice(0, count);
+    return Buffer.byteLength(`${JSON.stringify(makeCandidate(slice))}\n`, 'utf8') <= maxBytes;
+  };
+  if (candidateVariants.length > 0 && !fitsMaxBytes(candidateVariants.length)) {
+    let lo = 0;
+    let hi = candidateVariants.length - 1;
+    let best = 0;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (fitsMaxBytes(mid)) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    candidateVariants.length = best;
   }
 
   let compacted = compactPayload(makeCandidate(candidateVariants), compactOpts);
@@ -1789,6 +1896,16 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     if (flag === '--out') {
       const res = takeValue(argv, i, inlineVal, flag);
       opts.outPath = res.val;
+      i = res.nextIndex;
+      continue;
+    }
+    if (flag === '--timeout-ms') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      const parsed = Number(res.val);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 120000) {
+        throw makeVariantError('VARIANT_INVALID_CLI', `Invalid --timeout-ms '${res.val}' (expected 1..120000)`);
+      }
+      opts.timeoutMs = parsed;
       i = res.nextIndex;
       continue;
     }

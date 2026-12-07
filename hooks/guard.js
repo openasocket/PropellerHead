@@ -80,29 +80,218 @@ const SHELL_TOOLS = new Set([
 
 const SECRETS = [
   ['private key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
-  ['AWS access key', /\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b/],
+  ['AWS access key', /\b(?:AKIA|ASIA)(?![A-Z0-9]{0,16}EXAMPLE)[A-Z0-9]{16}\b/],
   ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],
   ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
   ['Stripe live key', /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+)/],
+  ['OpenAI API key', /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+)/],
   ['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
 ];
 
 const GENERIC_SECRET = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'`]([^"'`\s]{12,})["'`]/i;
-const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
+const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^><\r\n]{1,64}>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
 
 const UNSAFE_CODE = [
   ['TLS verification turned off', /\bverify\s*=\s*False\b|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0|CURLOPT_SSL_VERIFYPEER\s*,\s*(?:false|0)/],
 ];
 
-const UNSAFE_SHELL = [
-  ['piping a download straight into a shell', /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/],
-  ['TLS verification turned off', /\bcurl\b[^\n;&|]*\s(?:-k|--insecure)\b|NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)|\bgit\s+config\b[^\n]*http\.sslVerify\s+false/],
-  ['world-writable permissions', /\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|o\+w)\b/],
-  ['skipping git hooks', /\bgit\s+(?:commit|push)\b[^\n;&|]*\s--no-verify\b/],
-];
+const CHMOD_WORLD_WRITABLE_RE = /\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|o\+w)\b/;
+const ENV_TLS_DISABLE_RE = /NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)/;
+const PIPE_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+
+function splitLinePipelines(line) {
+  const pipelines = [];
+  let cur = '';
+  let quote = null;
+  let escape = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (escape) {
+      cur += ch;
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      cur += ch;
+      escape = true;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ';') {
+      if (cur.trim()) pipelines.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      if (cur.trim()) pipelines.push(cur.trim());
+      cur = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '&' && next !== '>') {
+      if (cur.trim()) pipelines.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) pipelines.push(cur.trim());
+  return pipelines;
+}
+
+function splitPipelineStages(pipeline) {
+  const stages = [];
+  let cur = '';
+  let quote = null;
+  let escape = false;
+  for (let i = 0; i < pipeline.length; i += 1) {
+    const ch = pipeline[i];
+    const next = pipeline[i + 1];
+    if (escape) {
+      cur += ch;
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      cur += ch;
+      escape = true;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '|' && next !== '>') {
+      if (cur.trim()) stages.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) stages.push(cur.trim());
+  return stages;
+}
+
+function parseStageCmdAndArgs(stage) {
+  const tokens = tokenizeShellSegment(stage);
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tk = tokens[idx];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tk)) {
+      idx += 1;
+      continue;
+    }
+    if (tk === 'sudo' || tk === 'env' || tk === 'command' || tk === 'nohup') {
+      idx += 1;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) idx += 1;
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length) return { cmd: '', args: [] };
+  return {
+    cmd: path.posix.basename(tokens[idx]).toLowerCase(),
+    args: tokens.slice(idx + 1),
+  };
+}
+
+function findUnsafeShell(text) {
+  const lines = String(text || '').split('\n');
+  let tlsHit = null;
+  let chmodHit = null;
+  let hookSkipHit = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    const hasCurl = line.includes('curl');
+    const hasWget = line.includes('wget');
+    const hasPipe = line.includes('|');
+    const hasGit = line.includes('git');
+
+    if ((hasCurl || hasWget) && hasPipe) {
+      for (const pipeline of splitLinePipelines(line)) {
+        const stages = splitPipelineStages(pipeline);
+        if (stages.length < 2) continue;
+        let sawDownload = false;
+        for (const st of stages) {
+          const { cmd } = parseStageCmdAndArgs(st);
+          if (cmd === 'curl' || cmd === 'wget') {
+            sawDownload = true;
+          } else if (sawDownload && PIPE_SHELL_NAMES.has(cmd)) {
+            return { kind: 'piping a download straight into a shell', line: lineNo };
+          }
+        }
+      }
+    }
+
+    if (!tlsHit) {
+      if (ENV_TLS_DISABLE_RE.test(line)) {
+        tlsHit = { kind: 'TLS verification turned off', line: lineNo };
+      } else if (hasCurl || hasGit) {
+        for (const seg of splitShellSegments(line)) {
+          const { cmd, args } = parseStageCmdAndArgs(seg);
+          if (cmd === 'curl' && args.some((a) => a === '--insecure' || /^-[a-zA-Z]*k[a-zA-Z]*$/.test(a))) {
+            tlsHit = { kind: 'TLS verification turned off', line: lineNo };
+            break;
+          }
+          if (cmd === 'git' && (args[0] || '').toLowerCase() === 'config') {
+            let sawSslVerify = false;
+            let matched = false;
+            for (const a of args.slice(1)) {
+              const low = a.toLowerCase();
+              if (low === 'http.sslverify') {
+                sawSslVerify = true;
+              } else if (sawSslVerify && low === 'false') {
+                matched = true;
+                break;
+              }
+            }
+            if (matched) {
+              tlsHit = { kind: 'TLS verification turned off', line: lineNo };
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!chmodHit && line.includes('chmod') && CHMOD_WORLD_WRITABLE_RE.test(line)) {
+      chmodHit = { kind: 'world-writable permissions', line: lineNo };
+    }
+
+    if (!hookSkipHit && hasGit && line.includes('--no-verify')) {
+      for (const seg of splitShellSegments(line)) {
+        const { cmd, args } = parseStageCmdAndArgs(seg);
+        const sub = (args[0] || '').toLowerCase();
+        if (cmd === 'git' && (sub === 'commit' || sub === 'push') && args.includes('--no-verify')) {
+          hookSkipHit = { kind: 'skipping git hooks', line: lineNo };
+          break;
+        }
+      }
+    }
+  }
+
+  return tlsHit || chmodHit || hookSkipHit || null;
+}
 
 function lineOf(text, index) {
   return text.slice(0, index).split('\n').length;
@@ -113,10 +302,10 @@ function normalizeToolName(toolName) {
 }
 
 function normalizeSegmentForBoundary(seg) {
-  return String(seg || '')
-    .replace(/:.*$/, '')
-    .replace(/[. ]+$/, '')
-    .toLowerCase();
+  let s = String(seg || '');
+  const colonIdx = s.indexOf(':');
+  if (colonIdx !== -1) s = s.slice(0, colonIdx);
+  return s.replace(/(?<![. ])[. ]+$/, '').toLowerCase();
 }
 
 function normalizePosix(rawPath, cwdPosix = '') {
@@ -344,7 +533,7 @@ function extractShellMutatedPaths(command) {
   const raw = String(command || '');
   if (!raw.trim()) return targets;
 
-  const redirRe = /(?:^|[^<])(?:\d+|&)?(?:>>?|>\||<>)\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+  const redirRe = /(?<![\d<])(?:\d{1,2}|&)?(?:>>?|>\||<>)\s*("[^"\r\n]+"|'[^'\r\n]+'|[^\s;&|]+)/g;
   let m;
   while ((m = redirRe.exec(raw)) !== null) {
     const t = m[1];
@@ -503,9 +692,9 @@ function extractShellMutatedPaths(command) {
       }
     } else if (cmd === 'node' || cmd === 'python' || cmd === 'python3' || cmd === 'ruby') {
       const mutatesFs =
-        /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(
+        /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree)\b/i.test(
           seg
-        );
+        ) || hasPythonInlineFsWrite(seg);
       if (mutatesFs) {
         const quotedStrings = seg.match(/["']([^"'\n]+)["']/g) || [];
         for (const q of quotedStrings) {
@@ -526,6 +715,35 @@ function extractShellMutatedPaths(command) {
   }
 
   return targets;
+}
+
+function hasPythonInlineFsWrite(seg) {
+  let pos = 0;
+  while (pos < seg.length) {
+    const idx = seg.indexOf('Path(', pos);
+    if (idx === -1) break;
+    const close = seg.indexOf(')', idx + 5);
+    if (close !== -1 && close - idx <= 512) {
+      if (seg.slice(close + 1, close + 8).toLowerCase() === '.write_') {
+        return true;
+      }
+    }
+    pos = idx + 5;
+  }
+  pos = 0;
+  while (pos < seg.length) {
+    const idx = seg.indexOf('open(', pos);
+    if (idx === -1) break;
+    const close = seg.indexOf(')', idx + 5);
+    if (close !== -1 && close - idx <= 512) {
+      const inner = seg.slice(idx + 5, close);
+      if (/['"][wax+]/i.test(inner)) {
+        return true;
+      }
+    }
+    pos = idx + 5;
+  }
+  return false;
 }
 
 // 1. Fail-closed VIBES protection on ALL paths under .ai-audit/** (closes aiM + aiU + EL-01 symlink bypass)
@@ -647,7 +865,7 @@ function findSiblingStoreTamper(tool, input, env = process.env, cwd = process.cw
 // 4. Unified $CREW_CONFIG_DIR Memory Anti-Poisoning & Hard Compliance Compartment Wall
 function classifyMemoryTarget(normPath, env = process.env) {
   if (!normPath) return null;
-  const p = normPath.replace(/\/+$/, '');
+  const p = normPath.replace(/(?<!\/)\/+$/, '');
   const resolvedCrew = normalizePosix(path.resolve(crewConfigDir(env || process.env)));
   const isInsideCrewMemory = p.startsWith(`${resolvedCrew}/memory/`) || p === `${resolvedCrew}/memory`;
   const isInsideCrewEnclave = p.startsWith(`${resolvedCrew}/enclaves/`) || p === `${resolvedCrew}/enclaves`;
@@ -932,7 +1150,7 @@ function check(tool, input, level, env = process.env, cwd = process.cwd()) {
 
   // 8. EL-04: UNSAFE_SHELL & UNSAFE_CODE active at default `full` level as well as `paranoid`
   if (SHELL_TOOLS.has(t) || FILE_TOOLS.has(t)) {
-    const unsafe = findUnsafe(text, SHELL_TOOLS.has(t) ? UNSAFE_SHELL : UNSAFE_CODE);
+    const unsafe = SHELL_TOOLS.has(t) ? findUnsafeShell(text) : findUnsafe(text, UNSAFE_CODE);
     if (unsafe) {
       const tag = level === 'paranoid' ? ' (paranoid)' : '';
       return `propellerhead${tag} blocked this ${tool}: ${unsafe.kind} (${where}, line ${unsafe.line}). ` +

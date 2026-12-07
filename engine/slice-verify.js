@@ -105,7 +105,6 @@ const SERVER_CMD_PATTERNS = [
   /\brails\s+s(?:erver)?\b/i,
   /\bmanage\.py\s+runserver\b/i,
   /\bserve\s+/i,
-  /\bnode\s+[^\n;]*server(?:\.[cm]?[jt]s)?\b/i,
   /(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:(?:1420|3000|3001|4000|4173|5173|8000|8080|8787|9222)\b/,
   /--port(?:=|\s+)\d+/i,
   /\bPORT=\d+\b/,
@@ -376,15 +375,15 @@ function normalizePathListForMatch(rawList, rootDir) {
   for (const raw of Array.isArray(rawList) ? rawList : []) {
     const s = String(raw ?? '').trim();
     if (!s) continue;
-    const norm = normalizeRelPath(s, rootDir) || sanitizeRelPath(s) || s.replace(/\\/g, '/').replace(/\/+$/, '');
+    const norm = normalizeRelPath(s, rootDir) || sanitizeRelPath(s) || s.replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '');
     if (norm && !out.includes(norm)) out.push(norm);
   }
   return out;
 }
 
 function pathsOverlapCaseInsensitive(pathA, pathB) {
-  const a = String(pathA || '').replace(/\/+$/, '').toLowerCase();
-  const b = String(pathB || '').replace(/\/+$/, '').toLowerCase();
+  const a = String(pathA || '').replace(/(?<!\/)\/+$/, '').toLowerCase();
+  const b = String(pathB || '').replace(/(?<!\/)\/+$/, '').toLowerCase();
   if (!a || !b) return false;
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
@@ -405,21 +404,34 @@ function buildAncestorsAndParallelMap(slices, dag) {
   }
 
   const ancestors = new Map();
-  const visit = (id, stack = new Set()) => {
-    if (ancestors.has(id)) return ancestors.get(id);
-    const out = new Set();
-    if (stack.has(id)) return out;
-    stack.add(id);
-    for (const dep of byId.get(id) || []) {
-      if (!byId.has(dep)) continue;
-      out.add(dep);
-      for (const a of visit(dep, stack)) out.add(a);
+  for (const startId of ids) {
+    if (ancestors.has(startId)) continue;
+    const visiting = new Set([startId]);
+    const frames = [{ id: startId, deps: byId.get(startId) || [], di: 0, out: new Set() }];
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (frame.di < frame.deps.length) {
+        const dep = frame.deps[frame.di];
+        frame.di += 1;
+        if (!byId.has(dep)) continue;
+        frame.out.add(dep);
+        if (ancestors.has(dep)) {
+          for (const a of ancestors.get(dep)) frame.out.add(a);
+        } else if (!visiting.has(dep)) {
+          visiting.add(dep);
+          frames.push({ id: dep, deps: byId.get(dep) || [], di: 0, out: new Set() });
+        }
+      } else {
+        frames.pop();
+        visiting.delete(frame.id);
+        ancestors.set(frame.id, frame.out);
+        if (frames.length > 0) {
+          const parent = frames[frames.length - 1];
+          for (const a of frame.out) parent.out.add(a);
+        }
+      }
     }
-    stack.delete(id);
-    ancestors.set(id, out);
-    return out;
-  };
-  for (const id of ids) visit(id);
+  }
 
   const parallelMap = new Map();
   for (const id of ids) parallelMap.set(id, []);
@@ -641,7 +653,7 @@ function parseBudgetMinutes(budget) {
 
   let totalMinutes = 0;
   let matchedAny = false;
-  const re = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
+  const re = /(?<!\d)(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
   let match;
   while ((match = re.exec(text)) !== null) {
     const val = Number(match[1]);
@@ -886,12 +898,22 @@ function validateSliceBriefs(slices) {
   return { briefViolations, boundedViolations, briefWarnings };
 }
 
+function hasNodeServerCommand(cmd) {
+  for (const seg of String(cmd || '').split(/[;\n]/)) {
+    const m = /\bnode\s+/i.exec(seg);
+    if (m && /\bserver(?:\.[cm]?[jt]s)?\b/i.test(seg.slice(m.index + m[0].length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function classifyIsolationRequirements(doneWhenCommand) {
   const cmd = String(doneWhenCommand || '');
   const categories = [];
   const requiredVars = new Set();
 
-  if (SERVER_CMD_PATTERNS.some((re) => re.test(cmd))) {
+  if (SERVER_CMD_PATTERNS.some((re) => re.test(cmd)) || hasNodeServerCommand(cmd)) {
     categories.push('dev-server');
     requiredVars.add('CREW_PORT_BASE');
   }
@@ -936,6 +958,15 @@ function extractLiteralIsolationAssignments(doneWhenCommand) {
   return assignments;
 }
 
+function stripTrailingShellComment(cmd) {
+  for (let i = 0; i < cmd.length; i += 1) {
+    if (cmd[i] === '#' && (i === 0 || /\s/.test(cmd[i - 1]))) {
+      return cmd.slice(0, i);
+    }
+  }
+  return cmd;
+}
+
 function lintParallelWorktreeIsolation(slices, dag, parallelMap) {
   const violations = [];
   const sliceEntries = [];
@@ -947,7 +978,7 @@ function lintParallelWorktreeIsolation(slices, dag, parallelMap) {
     if (peers.length === 0) continue;
 
     const cmd = typeof s.doneWhenCommand === 'string' ? s.doneWhenCommand.trim() : '';
-    const cmdNoComments = cmd.replace(/(?:^|\s)#.*$/, '');
+    const cmdNoComments = stripTrailingShellComment(cmd);
     const { categories, requiredVars } = classifyIsolationRequirements(cmd);
     const missingVars = requiredVars.filter((v) => {
       const assignNonEmptyRe = new RegExp(`\\b${v}=[^\\s;&|]`);
@@ -1174,10 +1205,11 @@ function toSafeSlug(raw, fallback) {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^-+/, '')
+    .replace(/(?<!-)-+$/, '')
     .replace(/-{2,}/g, '-')
     .slice(0, 64)
-    .replace(/-+$/g, '');
+    .replace(/(?<!-)-+$/, '');
   if (/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(slug)) {
     return slug;
   }
@@ -1253,7 +1285,7 @@ function buildFlashmobPlan(slices, dag, options = {}) {
     let attempt = 2;
     while (usedIds.has(id)) {
       const suffix = `-${attempt}`;
-      const head = baseSlug.slice(0, Math.max(1, 64 - suffix.length)).replace(/-+$/, '') || 's';
+      const head = baseSlug.slice(0, Math.max(1, 64 - suffix.length)).replace(/(?<!-)-+$/, '') || 's';
       id = `${head}${suffix}`;
       attempt += 1;
     }

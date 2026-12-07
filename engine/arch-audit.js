@@ -16,8 +16,18 @@ const {
   runSafeCli,
 } = require('./compact');
 const {
+  DEFAULT_MAX_WALK_DEPTH,
+  DEFAULT_MAX_TOTAL_BYTES,
+  DEFAULT_SCAN_TIMEOUT_MS,
+  dirInodeKey,
+  isLockfilePath,
+  isMinifiedFilename,
+  isBinaryBuffer,
+  isMinifiedText,
+  createDeadline,
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
+  readRegularFileBytesBounded,
   readRegularFileBounded,
 } = require('../lib/fs-safe');
 const { validateDagSlices } = require('../hooks/decomp');
@@ -449,13 +459,25 @@ function stripJsComments(code) {
   return out;
 }
 
-function collectSourceFiles(rootDir, maxFiles = DEFAULT_MAX_STATIC_FILES) {
+function collectSourceFiles(rootDir, maxFiles = DEFAULT_MAX_STATIC_FILES, options = {}) {
   const resolvedRoot = path.resolve(rootDir);
+  const maxDepth =
+    Number.isInteger(options.maxDepth) && options.maxDepth >= 0
+      ? options.maxDepth
+      : DEFAULT_MAX_WALK_DEPTH;
+  const deadline = options.deadline || createDeadline(options.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS);
   const files = [];
-  const stack = [resolvedRoot];
+  const visitedDirs = new Set();
+  try {
+    const rootKey = dirInodeKey(fs.lstatSync(resolvedRoot));
+    if (rootKey) visitedDirs.add(rootKey);
+  } catch { /* ignore */ }
+  const stack = [{ dir: resolvedRoot, depth: 0 }];
 
   while (stack.length > 0 && files.length < maxFiles) {
-    const dir = stack.pop();
+    if (deadline.isExpired()) break;
+    const { dir, depth } = stack.pop();
+    if (depth > maxDepth) continue;
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -465,16 +487,28 @@ function collectSourceFiles(rootDir, maxFiles = DEFAULT_MAX_STATIC_FILES) {
     entries.sort((a, b) => compareCodeUnits(a.name, b.name));
 
     for (const entry of entries) {
+      if (deadline.isExpired()) break;
       if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) continue;
-        stack.push(path.join(dir, entry.name));
+      const abs = path.join(dir, entry.name);
+      let st;
+      try {
+        st = fs.lstatSync(abs);
+      } catch {
         continue;
       }
-      if (!entry.isFile()) continue;
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (IGNORED_DIRS.has(entry.name) || depth + 1 > maxDepth) continue;
+        const key = dirInodeKey(st);
+        if (key && visitedDirs.has(key)) continue;
+        if (key) visitedDirs.add(key);
+        stack.push({ dir: abs, depth: depth + 1 });
+        continue;
+      }
+      if (!st.isFile()) continue;
+      if (isLockfilePath(entry.name) || isMinifiedFilename(entry.name)) continue;
       const ext = path.extname(entry.name).toLowerCase();
       if (!SOURCE_EXTENSIONS.has(ext) && ext !== '.json') continue;
-      const abs = path.join(dir, entry.name);
       const rel = normalizeRelPath(abs, resolvedRoot);
       if (!rel) continue;
       files.push({ rel, abs, isSource: SOURCE_EXTENSIONS.has(ext) });
@@ -506,20 +540,92 @@ function resolveImportTarget(fromRel, specifier, allFilesSet) {
   return null;
 }
 
+function extractStaticImportExportSpecifiers(stripped) {
+  const specs = [];
+  const len = stripped.length;
+  const readQuotedSpecifier = (pos) => {
+    const q = stripped[pos];
+    if (q !== '\'' && q !== '"') return null;
+    let end = pos + 1;
+    while (end < len && stripped[end] !== '\r' && stripped[end] !== '\n') {
+      if (stripped[end] === q) {
+        return { value: stripped.slice(pos + 1, end), nextPos: end + 1 };
+      }
+      end += 1;
+    }
+    return null;
+  };
+
+  let i = 0;
+  while (i < len) {
+    const prevOk = i === 0 || stripped[i - 1] === ';' || /\s/.test(stripped[i - 1]);
+    if (prevOk) {
+      let kwLen = 0;
+      let isImport = false;
+      if (stripped.startsWith('import', i) && i + 6 < len && /\s/.test(stripped[i + 6])) {
+        kwLen = 6;
+        isImport = true;
+      } else if (stripped.startsWith('export', i) && i + 6 < len && /\s/.test(stripped[i + 6])) {
+        kwLen = 6;
+      }
+      if (kwLen > 0) {
+        let j = i + kwLen;
+        while (j < len && /\s/.test(stripped[j])) j += 1;
+        if (isImport && j < len && (stripped[j] === '\'' || stripped[j] === '"')) {
+          const lit = readQuotedSpecifier(j);
+          if (lit && lit.value) {
+            specs.push(lit.value);
+            i = lit.nextPos;
+            continue;
+          }
+        }
+        const scanEnd = Math.min(len, j + 512);
+        let k = j;
+        let matched = false;
+        while (k < scanEnd) {
+          const ch = stripped[k];
+          if (ch === ';' || ch === '\'' || ch === '"' || ch === '(' || ch === ')') break;
+          if (
+            (k === j || /[\s}]/.test(stripped[k - 1])) &&
+            stripped.startsWith('from', k) &&
+            k + 4 < len &&
+            /\s/.test(stripped[k + 4])
+          ) {
+            let p = k + 4;
+            while (p < len && /\s/.test(stripped[p])) p += 1;
+            const lit = readQuotedSpecifier(p);
+            if (lit && lit.value) {
+              specs.push(lit.value);
+              i = lit.nextPos;
+              matched = true;
+              break;
+            }
+          }
+          k += 1;
+        }
+        if (matched) continue;
+      }
+    }
+    i += 1;
+  }
+  return specs;
+}
+
 function extractModuleSpecifiers(sourceCode) {
   const stripped = stripJsComments(sourceCode);
   const specs = [];
-  const patterns = [
+  const callPatterns = [
     /(?:^|[^.\w$])require\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g,
-    /(?:^|[;\s])import\s+(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"\r\n]+)['"]/g,
-    /(?:^|[;\s])export\s+[\w*{}\s,$]+?\s+from\s+['"]([^'"\r\n]+)['"]/g,
     /(?:^|[^.\w$])import\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g,
   ];
-  for (const re of patterns) {
+  for (const re of callPatterns) {
     let match;
     while ((match = re.exec(stripped)) !== null) {
       if (match[1]) specs.push(match[1]);
     }
+  }
+  for (const spec of extractStaticImportExportSpecifiers(stripped)) {
+    specs.push(spec);
   }
   return specs;
 }
@@ -528,21 +634,32 @@ function scanStaticNodeDependencies(rootDir, options = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const maxFiles = options.maxStaticFiles || DEFAULT_MAX_STATIC_FILES;
   const maxSourceBytes = options.maxSourceBytes || DEFAULT_MAX_SOURCE_BYTES;
-  const discovered = collectSourceFiles(resolvedRoot, maxFiles);
+  const maxTotalBytes = options.maxTotalBytes !== undefined ? options.maxTotalBytes : DEFAULT_MAX_TOTAL_BYTES;
+  const deadline = createDeadline(options.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS);
+  const discovered = collectSourceFiles(resolvedRoot, maxFiles, {
+    maxDepth: options.maxDepth,
+    deadline,
+  });
 
   const allFilesSet = new Set(discovered.map((f) => f.rel));
   const fileNodes = new Set(discovered.filter((f) => f.isSource).map((f) => f.rel));
   const edgeWeights = new Map();
   let filesScanned = 0;
+  let totalBytes = 0;
 
   for (const item of discovered) {
     if (!item.isSource) continue;
-    let content;
+    if (deadline.isExpired() || totalBytes >= maxTotalBytes) break;
+    let buf;
     try {
-      content = readRegularFileBounded(item.abs, maxSourceBytes, `source ${item.rel}`, resolvedRoot);
+      buf = readRegularFileBytesBounded(item.abs, maxSourceBytes, `source ${item.rel}`, resolvedRoot);
     } catch {
       continue;
     }
+    totalBytes += buf.length;
+    if (isBinaryBuffer(buf)) continue;
+    const content = buf.toString('utf8');
+    if (isMinifiedText(content)) continue;
     filesScanned += 1;
     const specs = extractModuleSpecifiers(content);
     for (const spec of specs) {
@@ -1209,21 +1326,34 @@ function buildSliceAncestors(slices) {
     byId.set(id, Array.isArray(s.dependsOn) ? s.dependsOn.map((d) => String(d).trim()).filter(Boolean) : []);
   }
   const ancestors = new Map();
-  const visit = (id, stack = new Set()) => {
-    if (ancestors.has(id)) return ancestors.get(id);
-    const res = new Set();
-    if (stack.has(id)) return res;
-    stack.add(id);
-    for (const dep of byId.get(id) || []) {
-      if (!byId.has(dep)) continue;
-      res.add(dep);
-      for (const a of visit(dep, stack)) res.add(a);
+  for (const startId of byId.keys()) {
+    if (ancestors.has(startId)) continue;
+    const visiting = new Set([startId]);
+    const frames = [{ id: startId, deps: byId.get(startId) || [], di: 0, res: new Set() }];
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (frame.di < frame.deps.length) {
+        const dep = frame.deps[frame.di];
+        frame.di += 1;
+        if (!byId.has(dep)) continue;
+        frame.res.add(dep);
+        if (ancestors.has(dep)) {
+          for (const a of ancestors.get(dep)) frame.res.add(a);
+        } else if (!visiting.has(dep)) {
+          visiting.add(dep);
+          frames.push({ id: dep, deps: byId.get(dep) || [], di: 0, res: new Set() });
+        }
+      } else {
+        frames.pop();
+        visiting.delete(frame.id);
+        ancestors.set(frame.id, frame.res);
+        if (frames.length > 0) {
+          const parent = frames[frames.length - 1];
+          for (const a of frame.res) parent.res.add(a);
+        }
+      }
     }
-    stack.delete(id);
-    ancestors.set(id, res);
-    return res;
-  };
-  for (const id of byId.keys()) visit(id);
+  }
   return ancestors;
 }
 
@@ -1257,7 +1387,7 @@ function analyzeSliceBoundaries(slices, edges, coChangePairs = [], options = {})
     for (const raw of rawFiles) {
       const f = normalizeRelPath(String(raw || ''), options.rootDir || process.cwd()) || String(raw || '').trim();
       if (!f) continue;
-      const lower = f.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const lower = f.replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '').toLowerCase();
       if (lower && !owned.includes(lower)) owned.push(lower);
     }
     if (owned.length > 0) sliceOwnedPaths.push({ id, owned });
@@ -1265,7 +1395,7 @@ function analyzeSliceBoundaries(slices, edges, coChangePairs = [], options = {})
 
   const ownerCache = new Map();
   const getOwnersForFile = (relFile) => {
-    const key = String(relFile || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const key = String(relFile || '').replace(/\\/g, '/').replace(/(?<!\/)\/+$/, '').toLowerCase();
     if (!key) return [];
     if (ownerCache.has(key)) return ownerCache.get(key);
     const owners = [];

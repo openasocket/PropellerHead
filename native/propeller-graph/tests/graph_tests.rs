@@ -1127,7 +1127,7 @@ fn cli_flags_help_version_usage_errors_and_deterministic_graph_bytes() {
 
     let ver_out = run_cli(&["--version"]);
     assert!(ver_out.status.success());
-    assert!(String::from_utf8_lossy(&ver_out.stdout).contains("0.1.0"));
+    assert!(String::from_utf8_lossy(&ver_out.stdout).contains(env!("CARGO_PKG_VERSION")));
 
     // Invalid usage exits with code 2
     let usage_out = run_cli(&[]);

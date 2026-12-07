@@ -92,7 +92,7 @@ const UNSAFE_HTML_RULES = Object.freeze([
   { pattern: /<foreignobject\b/i, label: '<foreignObject>' },
   { pattern: /<math\b/i, label: '<math>' },
   { pattern: /<base\b/i, label: '<base>' },
-  { pattern: /<[a-z][^>\r\n]*\bon[a-z]{2,40}\s*=/i, label: 'inline event handler (on*=)' },
+  { pattern: /<[a-z][^<>\r\n]*\bon[a-z]{2,40}\s*=/i, label: 'inline event handler (on*=)' },
   {
     pattern: /\bj[\t\r\n\x00-\x1f]*a[\t\r\n\x00-\x1f]*v[\t\r\n\x00-\x1f]*a[\s\x00-\x20]*s[\t\r\n\x00-\x1f]*c[\t\r\n\x00-\x1f]*r[\t\r\n\x00-\x1f]*i[\t\r\n\x00-\x1f]*p[\t\r\n\x00-\x1f]*t\s*:/i,
     label: 'javascript: URI',
@@ -413,19 +413,10 @@ function findOutsideQuotesDoubleQuoteError(line, lineNo, errors) {
   }
 }
 
-function isAsymmetricNodeOpener(line, gtIdx, bracketStack) {
-  if (bracketStack.length > 0 || gtIdx <= 0) return false;
-  const prev = line[gtIdx - 1];
-  // Arrows end in '-', '=', '.', '<', '>' before '>'
-  if (!/[A-Za-z0-9_]/.test(prev)) return false;
-  // Walk backward to verify node identifier start
-  let j = gtIdx - 1;
-  while (j >= 0 && /[A-Za-z0-9_-]/.test(line[j])) j -= 1;
-  const idPart = line.slice(j + 1, gtIdx);
-  if (!idPart || /[-=]$/.test(idPart)) return false;
-  // Confirm a closing ']' exists on the line outside quotes
+function findLastUnquotedCloseBracket(line) {
   let inQuote = false;
-  for (let k = gtIdx + 1; k < line.length; k += 1) {
+  let last = -1;
+  for (let k = 0; k < line.length; k += 1) {
     const c = line[k];
     if (c === '\\' && inQuote && k + 1 < line.length) {
       k += 1;
@@ -435,9 +426,24 @@ function isAsymmetricNodeOpener(line, gtIdx, bracketStack) {
       inQuote = !inQuote;
       continue;
     }
-    if (!inQuote && c === ']') return true;
+    if (!inQuote && c === ']') {
+      last = k;
+    }
   }
-  return false;
+  return last;
+}
+
+function isAsymmetricNodeOpener(line, gtIdx, bracketStack, lastUnquotedCloseBracket) {
+  if (bracketStack.length > 0 || gtIdx <= 0) return false;
+  const prev = line[gtIdx - 1];
+  // Arrows end in '-', '=', '.', '<', '>' before '>'
+  if (!/[A-Za-z0-9_]/.test(prev)) return false;
+  // Walk backward to verify node identifier start
+  let j = gtIdx - 1;
+  while (j >= 0 && /[A-Za-z0-9_-]/.test(line[j])) j -= 1;
+  const idPart = line.slice(j + 1, gtIdx);
+  if (!idPart || /[-=]$/.test(idPart)) return false;
+  return gtIdx < lastUnquotedCloseBracket;
 }
 
 function maskErCardinalityBraces(line) {
@@ -482,6 +488,8 @@ function checkMermaidLineBrackets(line, lineNo, headerKind, multiLineBraceStack,
   const lineStack = [];
   let asymOpen = false;
   let inQuote = false;
+  const lastUnquotedCloseBracket =
+    isFlow && scanLine.includes('>') ? findLastUnquotedCloseBracket(scanLine) : -1;
 
   for (let i = 0; i < scanLine.length; i += 1) {
     const ch = scanLine[i];
@@ -495,7 +503,7 @@ function checkMermaidLineBrackets(line, lineNo, headerKind, multiLineBraceStack,
     }
     if (inQuote) continue;
 
-    if (isFlow && !asymOpen && ch === '>' && isAsymmetricNodeOpener(scanLine, i, lineStack)) {
+    if (isFlow && !asymOpen && ch === '>' && isAsymmetricNodeOpener(scanLine, i, lineStack, lastUnquotedCloseBracket)) {
       asymOpen = true;
       continue;
     }
@@ -667,6 +675,13 @@ function checkMermaidFlowchartNodeLabels(line, lineNo, errors) {
     if (trimmed.startsWith(prefix)) return;
   }
 
+  const lastCloseByShape = new Map();
+  for (const shape of MERMAID_NODE_SHAPES) {
+    if (!lastCloseByShape.has(shape.close)) {
+      lastCloseByShape.set(shape.close, line.lastIndexOf(shape.close));
+    }
+  }
+
   let i = 0;
   let inQuote = false;
   while (i < line.length) {
@@ -743,6 +758,8 @@ function checkMermaidFlowchartNodeLabels(line, lineNo, errors) {
       let closeIdx = -1;
       for (const shape of MERMAID_NODE_SHAPES) {
         if (!line.startsWith(shape.open, shapeStart)) continue;
+        const maxClose = lastCloseByShape.get(shape.close);
+        if (maxClose === undefined || shapeStart + shape.open.length > maxClose) continue;
         const candidateClose = findMatchingShapeClose(
           line,
           shapeStart + shape.open.length,

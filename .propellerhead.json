@@ -149,6 +149,35 @@
         "hooks/tooling.js"
       ],
       "invariantId": "INV-07"
+    },
+    {
+      "id": "IR-04",
+      "classification": "unvalidated-edge",
+      "symptom": "Adversarial long inputs, shared-DAG objects, deep recursion, unguarded directory walks, and O(N^2) compaction loops risked ReDoS stalls, stack overflows, and runaway CPU/IO",
+      "trigger": "Untrusted strings (N >= 20,000), deeply nested/cyclic graphs or filesystems, minified/binary/lockfile trees, and 1,000+-key compaction payloads",
+      "rootMechanism": "Polynomial/exponential regex backtracking (unanchored lookbehinds, trailing quantifiers, nested alternations, recursive ** glob), O(2^D) shared-object walks, recursive DFS without depth/node caps, and linear-scan Stage E key pruning",
+      "symptomTrapRejected": "Do not add superficial timeout wrappers or input-truncation hacks around backtracking regexes and unbounded recursions; fix the underlying regex linearity, replace recursive DFS/glob with iterative algorithms/DP, and enforce centralized walk/node/deadline budgets",
+      "variantsFound": [
+        "lib/fs-safe.js",
+        "hooks/decomp.js",
+        "hooks/ensemble.js",
+        "hooks/guard.js",
+        "hooks/memory.js",
+        "engine/compact.js",
+        "engine/arch-audit.js",
+        "engine/diagram-lint.js",
+        "engine/observability-mcp.js",
+        "engine/postmortem-corpus.js",
+        "engine/slice-verify.js",
+        "engine/variant-scan.js",
+        "scripts/antigravity-mode.js",
+        "scripts/install-all.js",
+        "scripts/install-tools.js",
+        "native/propeller-graph/src/walk.rs",
+        "native/propeller-graph/src/graph.rs",
+        "native/propeller-graph/src/query.rs"
+      ],
+      "invariantId": "INV-10"
     }
   ],
   "invariants": [
@@ -213,6 +242,12 @@
         "test/propeller-graph.test.js",
         "test/install-tools.test.js"
       ]
+    },
+    {
+      "id": "INV-10",
+      "module": "engine",
+      "rule": "All tracked JS/MJS regex literals finish in <= 25 ms on N=20,000 adversarial inputs, graph/tree/JSON walks enforce iterative traversal or explicit depth/node/inode-cycle/byte/deadline caps, binary/minified/lockfiles are skipped, and compaction Stage E uses O(log N) binary search.",
+      "testFile": "test/redos-runaway.test.js"
     }
   ]
 }

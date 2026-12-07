@@ -43,6 +43,7 @@ const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
 const MAX_MANIFEST_FILES = 64;
 const MAX_DATASET_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_JSON_DEPTH = 16;
+const MAX_JSON_NODES = 100000;
 
 const DATASET_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const VERSION_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -309,24 +310,31 @@ function resolveContainedPath(baseDir, relPosix, label = 'dataset path') {
   return { absPath, relPath: safeRel };
 }
 
-function assertJsonDepth(value, maxDepth = MAX_JSON_DEPTH) {
+function assertJsonDepth(value, maxDepth = MAX_JSON_DEPTH, maxNodes = MAX_JSON_NODES) {
   const stack = [{ node: value, depth: 0 }];
+  let nodes = 0;
   while (stack.length > 0) {
     const { node, depth } = stack.pop();
     if (depth > maxDepth) {
       throw makeCorpusError('DATASET_INVALID_BUNDLE', `JSON nesting depth exceeds maximum (${maxDepth})`);
     }
-    if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (node[i] && typeof node[i] === 'object') {
-          stack.push({ node: node[i], depth: depth + 1 });
-        }
+    if (node && typeof node === 'object') {
+      nodes += 1;
+      if (nodes > maxNodes) {
+        throw makeCorpusError('DATASET_INVALID_BUNDLE', `JSON node count exceeds maximum (${maxNodes})`);
       }
-    } else if (node && typeof node === 'object') {
-      for (const key of Object.keys(node)) {
-        if (DANGEROUS_KEYS.has(key)) continue;
-        if (node[key] && typeof node[key] === 'object') {
-          stack.push({ node: node[key], depth: depth + 1 });
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i += 1) {
+          if (node[i] && typeof node[i] === 'object') {
+            stack.push({ node: node[i], depth: depth + 1 });
+          }
+        }
+      } else {
+        for (const key of Object.keys(node)) {
+          if (DANGEROUS_KEYS.has(key)) continue;
+          if (node[key] && typeof node[key] === 'object') {
+            stack.push({ node: node[key], depth: depth + 1 });
+          }
         }
       }
     }
@@ -1162,11 +1170,24 @@ function queryCorpus(options = {}) {
     };
   };
 
-  while (
-    candidateRecords.length > 0 &&
-    Buffer.byteLength(`${JSON.stringify(makeCandidate(candidateRecords))}\n`, 'utf8') > maxBytes
-  ) {
-    candidateRecords.pop();
+  const fitsMaxBytes = (count) => {
+    const slice = count === candidateRecords.length ? candidateRecords : candidateRecords.slice(0, count);
+    return Buffer.byteLength(`${JSON.stringify(makeCandidate(slice))}\n`, 'utf8') <= maxBytes;
+  };
+  if (candidateRecords.length > 0 && !fitsMaxBytes(candidateRecords.length)) {
+    let lo = 0;
+    let hi = candidateRecords.length - 1;
+    let best = 0;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (fitsMaxBytes(mid)) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    candidateRecords.length = best;
   }
 
   let compacted = compactPayload(makeCandidate(candidateRecords), compactOpts);

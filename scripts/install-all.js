@@ -167,7 +167,7 @@ const GIT_SAFE_CONFIG_ARGS = [
 function readCurrentVersion() {
   const raw = readRegularFileBounded(path.join(ROOT, 'package.json'), 1024 * 1024, 'package.json', ROOT);
   const parsed = parseJsonPlainObject(raw, 'package.json');
-  return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.2.0';
+  return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.2.1';
 }
 
 function getHomeDir(env = process.env) {
@@ -482,7 +482,7 @@ function resolveWindowsCliInvocation(binPath, args, env = process.env) {
   if (process.platform !== 'win32') {
     return { binary: binPath, args };
   }
-  const cleaned = String(binPath).replace(/[.\s]+$/, '');
+  const cleaned = String(binPath).replace(/(?<![.\s])[.\s]+$/, '');
   if (/\.ps1$/i.test(cleaned)) {
     throw new Error('Refusing direct .ps1 execution without safe pwsh launcher');
   }
@@ -1161,9 +1161,30 @@ function syncCodex(binPath, home, version, opts) {
   if (!toml.includes('[plugins."propellerhead@propellerhead"]')) {
     toml = (toml ? toml.trimEnd() + '\n\n' : '') + '[plugins."propellerhead@propellerhead"]\nenabled = true\n';
     changed = true;
-  } else if (/(\[plugins\."propellerhead@propellerhead"\]\s*\n\s*enabled\s*=\s*)false/.test(toml)) {
-    toml = toml.replace(/(\[plugins\."propellerhead@propellerhead"\]\s*\n\s*enabled\s*=\s*)false/g, '$1true');
-    changed = true;
+  } else {
+    const lines = toml.split('\n');
+    let inPropellerheadPluginSection = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        inPropellerheadPluginSection = trimmed === '[plugins."propellerhead@propellerhead"]';
+      } else if (inPropellerheadPluginSection) {
+        const eqIdx = lines[i].indexOf('=');
+        if (eqIdx !== -1 && lines[i].slice(0, eqIdx).trim() === 'enabled') {
+          const rhsTrimmed = lines[i].slice(eqIdx + 1).trim();
+          if (
+            rhsTrimmed === 'false' ||
+            rhsTrimmed.startsWith('false ') ||
+            rhsTrimmed.startsWith('false\t') ||
+            rhsTrimmed.startsWith('false#')
+          ) {
+            lines[i] = `${lines[i].slice(0, eqIdx + 1)} true${lines[i].endsWith('\r') ? '\r' : ''}`;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (changed) toml = lines.join('\n');
   }
   if (changed) {
     writeAtomicNoFollow(codexConfig, toml, 'codex config.toml', 0o600, home);

@@ -236,7 +236,7 @@ test('Class 1: copyTreeSafe, syncAllHarnesses, and syncCursorHarness reject nest
         syncCursorHarness({
           rootDir: ROOT,
           pluginId: 'propellerhead',
-          version: '0.2.0',
+          version: '0.2.1',
           env: makeIsoEnv(cursorHome),
           home: cursorHome,
           dryRun: false,
