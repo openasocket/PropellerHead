@@ -174,26 +174,85 @@ function getHomeDir(env = process.env) {
   return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
 }
 
-function validateOptionalToolingMetadata(tooling) {
+const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_TOOLING_KEYS = new Set(['engine', 'nativeGraph', 'toolInstaller', 'datasets', 'foundryBuiltins']);
+const SAFE_TOOLING_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const CANONICAL_DROPIN_DESCRIPTOR_FIELDS = Object.freeze([
+  'schemaVersion',
+  'id',
+  'handle',
+  'version',
+  'kind',
+  'squad',
+  'pipelinePriority',
+  'storeFile',
+  'wireEnvelope',
+  'alterEgos',
+  'themePosture',
+  'gates',
+  'pushbackDomain',
+  'skills',
+  'memoryNamespace',
+  'enclaveAware',
+  'installerScript',
+]);
+
+function validateToolingPathEntry(val, fieldLabel, rootDir = null, options = {}) {
+  const expectDirectory = Boolean(options && options.expectDirectory);
+  if (typeof val !== 'string' || val.length === 0 || val !== val.trim()) {
+    throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" must be a non-empty relative repo-contained path`);
+  }
+  if (
+    /[\0\x01-\x1f\x7f]/.test(val) ||
+    val.startsWith('/') ||
+    val.startsWith('\\') ||
+    val.startsWith('~') ||
+    path.isAbsolute(val) ||
+    /^[A-Za-z]:/.test(val) ||
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(val) ||
+    val.split(/[\\/]/).some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" must be a relative repo-contained path`);
+  }
+  if (rootDir) {
+    const resolvedRoot = path.resolve(rootDir);
+    const resolved = path.resolve(resolvedRoot, val);
+    const rel = path.relative(resolvedRoot, resolved);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" must be a relative repo-contained path`);
+    }
+    assertNoAncestorSymlinks(resolved, `tooling.${fieldLabel}`, resolvedRoot);
+    let st;
+    try {
+      st = fs.lstatSync(resolved);
+    } catch {
+      throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" target does not exist: ${val}`);
+    }
+    if (expectDirectory) {
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" must be a non-symlink directory: ${val}`);
+      }
+    } else if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" must be a regular non-symlink file: ${val}`);
+    }
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realTarget = fs.realpathSync(resolved);
+    if (!realTarget.startsWith(realRoot + path.sep)) {
+      throw new Error(`Invalid crew-persona.json: "tooling.${fieldLabel}" must remain within repo root`);
+    }
+  }
+}
+
+function validateOptionalToolingMetadata(tooling, rootDir = null) {
   if (!tooling || typeof tooling !== 'object' || Array.isArray(tooling)) {
     throw new Error('Invalid crew-persona.json: "tooling" must be a JSON object');
   }
-  const validatePathEntry = (val, label) => {
-    if (typeof val !== 'string' || !val.trim()) {
-      throw new Error(`Invalid crew-persona.json: "tooling.${label}" must be a non-empty relative path`);
+  for (const key of Object.keys(tooling)) {
+    if (DANGEROUS_OBJECT_KEYS.has(key) || !ALLOWED_TOOLING_KEYS.has(key)) {
+      throw new Error(`Invalid crew-persona.json: unknown or forbidden "tooling.${key}" field`);
     }
-    if (
-      /[\0\r\n]/.test(val) ||
-      val.startsWith('/') ||
-      val.startsWith('\\') ||
-      val.includes('://') ||
-      /^[A-Za-z]:/.test(val) ||
-      val.split(/[\\/]/).includes('..')
-    ) {
-      throw new Error(`Invalid crew-persona.json: "tooling.${label}" must be a relative repo-contained path`);
-    }
-  };
-  if (tooling.engine !== undefined) {
+  }
+  if (Object.prototype.hasOwnProperty.call(tooling, 'engine') && tooling.engine !== undefined) {
     if (Array.isArray(tooling.engine)) {
       if (tooling.engine.length === 0) {
         throw new Error('Invalid crew-persona.json: "tooling.engine" array must not be empty');
@@ -201,29 +260,37 @@ function validateOptionalToolingMetadata(tooling) {
       const seenEngines = new Set();
       for (let i = 0; i < tooling.engine.length; i += 1) {
         const entry = tooling.engine[i];
-        validatePathEntry(entry, `engine[${i}]`);
+        validateToolingPathEntry(entry, `engine[${i}]`, rootDir);
         if (seenEngines.has(entry)) {
           throw new Error(`Invalid crew-persona.json: duplicate entry in "tooling.engine": ${entry}`);
         }
         seenEngines.add(entry);
       }
     } else {
-      validatePathEntry(tooling.engine, 'engine');
+      validateToolingPathEntry(tooling.engine, 'engine', rootDir);
     }
   }
-  if (tooling.toolInstaller !== undefined) {
-    validatePathEntry(tooling.toolInstaller, 'toolInstaller');
+  if (Object.prototype.hasOwnProperty.call(tooling, 'nativeGraph') && tooling.nativeGraph !== undefined) {
+    validateToolingPathEntry(tooling.nativeGraph, 'nativeGraph', rootDir, { expectDirectory: true });
+  }
+  if (Object.prototype.hasOwnProperty.call(tooling, 'toolInstaller') && tooling.toolInstaller !== undefined) {
+    validateToolingPathEntry(tooling.toolInstaller, 'toolInstaller', rootDir);
   }
   for (const listField of ['datasets', 'foundryBuiltins']) {
-    if (tooling[listField] === undefined) continue;
+    if (!Object.prototype.hasOwnProperty.call(tooling, listField) || tooling[listField] === undefined) continue;
     const arr = tooling[listField];
     if (!Array.isArray(arr)) {
       throw new Error(`Invalid crew-persona.json: "tooling.${listField}" must be an array`);
     }
     for (let i = 0; i < arr.length; i += 1) {
       const entry = arr[i];
-      if (typeof entry !== 'string' || !entry.trim() || /[\0\r\n]/.test(entry)) {
-        throw new Error(`Invalid crew-persona.json: "tooling.${listField}[${i}]" must be a clean non-empty string`);
+      if (
+        typeof entry !== 'string' ||
+        entry !== entry.trim() ||
+        !SAFE_TOOLING_ID_RE.test(entry) ||
+        entry.includes('..')
+      ) {
+        throw new Error(`Invalid crew-persona.json: "tooling.${listField}[${i}]" must be a clean identifier`);
       }
     }
   }
@@ -233,6 +300,11 @@ function loadAndValidatePersonaManifest(rootDir = ROOT) {
   const manifestPath = path.join(rootDir, 'crew-persona.json');
   const raw = readRegularFileBounded(manifestPath, MAX_PERSONA_DESCRIPTOR_BYTES, 'crew-persona.json', rootDir);
   const parsed = parseJsonPlainObject(raw, 'crew-persona.json');
+  for (const key of Object.keys(parsed)) {
+    if (DANGEROUS_OBJECT_KEYS.has(key)) {
+      throw new Error(`Invalid crew-persona.json: forbidden key "${key}"`);
+    }
+  }
   if (parsed.schemaVersion !== 1) {
     throw new Error(`crew-persona.json schemaVersion must be 1 (got ${parsed.schemaVersion})`);
   }
@@ -241,7 +313,7 @@ function loadAndValidatePersonaManifest(rootDir = ROOT) {
     throw new Error(`Invalid crew-persona.json: ${check.reason}`);
   }
   if (parsed.tooling !== undefined) {
-    validateOptionalToolingMetadata(parsed.tooling);
+    validateOptionalToolingMetadata(parsed.tooling, rootDir);
   }
   return { raw, manifest: parsed, normalized: check.descriptor };
 }
@@ -291,10 +363,13 @@ function registerCrewPresence(options = {}) {
   }
 
   // Atomic tmp + rename write of ONLY our own persona descriptor
-  // Strip installerTargets and tooling so Rust #[serde(deny_unknown_fields)] in registry_discovery.rs accepts the drop-in JSON.
-  const dropInDescriptor = { ...manifest };
-  delete dropInDescriptor.installerTargets;
-  delete dropInDescriptor.tooling;
+  // Allowlist canonical descriptor fields (omitting installerTargets and tooling) so Rust #[serde(deny_unknown_fields)] accepts the drop-in JSON.
+  const dropInDescriptor = {};
+  for (const key of CANONICAL_DROPIN_DESCRIPTOR_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(manifest, key) && manifest[key] !== undefined) {
+      dropInDescriptor[key] = manifest[key];
+    }
+  }
   const serialized = JSON.stringify(dropInDescriptor, null, 2) + '\n';
   if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSONA_DESCRIPTOR_BYTES) {
     throw new Error(`Serialized descriptor exceeds ${MAX_PERSONA_DESCRIPTOR_BYTES} bytes`);
@@ -403,21 +478,64 @@ function findBinaryOnPath(binaryName, env = process.env) {
   return null;
 }
 
+function resolveWindowsCliInvocation(binPath, args, env = process.env) {
+  if (process.platform !== 'win32') {
+    return { binary: binPath, args };
+  }
+  const cleaned = String(binPath).replace(/[.\s]+$/, '');
+  if (/\.ps1$/i.test(cleaned)) {
+    throw new Error('Refusing direct .ps1 execution without safe pwsh launcher');
+  }
+  if (!/\.(cmd|bat)$/i.test(cleaned)) {
+    return { binary: binPath, args };
+  }
+  const siblingPs1 = `${cleaned.slice(0, -4)}.ps1`;
+  let siblingStat = null;
+  try {
+    siblingStat = fs.lstatSync(siblingPs1);
+  } catch {
+    siblingStat = null;
+  }
+  if (!siblingStat) {
+    throw new Error(`Refusing Windows .cmd/.bat shim execution without sibling .ps1 script: ${binPath}`);
+  }
+  assertNoAncestorSymlinks(siblingPs1, 'sibling .ps1 script');
+  if (siblingStat.isSymbolicLink() || !siblingStat.isFile()) {
+    throw new Error(`Refusing unsafe sibling .ps1 script: ${siblingPs1}`);
+  }
+  const safePathEnv = {
+    ...(env || process.env),
+    PATHEXT: '.EXE',
+  };
+  const pwsh = findBinaryOnPath('pwsh', safePathEnv) || findBinaryOnPath('powershell', safePathEnv);
+  if (!pwsh || /\.(cmd|bat|ps1)$/i.test(pwsh)) {
+    throw new Error('Refusing Windows .ps1 execution: neither pwsh.exe nor powershell.exe found on PATH');
+  }
+  return {
+    binary: pwsh,
+    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', siblingPs1, ...args],
+  };
+}
+
 function runCliSafe(binPath, args, env = process.env, timeoutMs = 25000, cwd = ROOT) {
   if (!binPath || !Array.isArray(args)) return { ok: false, status: -1, stdout: '', stderr: 'invalid command' };
-  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath);
-  if (isWinCmd) {
-    validateWindowsCmdPath(binPath, 'binary');
-    for (let i = 0; i < args.length; i += 1) {
-      validateWindowsCmdArg(args[i], `arg[${i}]`);
-    }
+  let invocation;
+  try {
+    invocation = resolveWindowsCliInvocation(binPath, args, env);
+  } catch (err) {
+    return {
+      ok: false,
+      status: -1,
+      stdout: '',
+      stderr: err && err.message ? err.message : String(err),
+    };
   }
-  const res = spawnSync(binPath, args, {
+  const res = spawnSync(invocation.binary, invocation.args, {
     cwd,
     env,
     encoding: 'utf8',
     timeout: timeoutMs,
-    shell: isWinCmd,
+    shell: false,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return {

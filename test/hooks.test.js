@@ -477,6 +477,20 @@ test('computeBlastRadius, Crew peer integration, VIBES TRACE incidents, and Gain
     ]),
   }, env);
 
+  const roundTrippedInvariants = sanitizeInvariants([
+    {
+      id: 'INV-08',
+      module: 'engine',
+      rule: 'Context budget',
+      testFile: 'test/context-budget.test.js',
+      testFiles: ['test/context-budget.test.js', 'test/install-tools.test.js', '../escape.js'],
+    },
+  ]);
+  assert.deepStrictEqual(roundTrippedInvariants[0].testFiles, [
+    'test/context-budget.test.js',
+    'test/install-tools.test.js',
+  ]);
+
   // Append a variant-cluster proposal to .rainmaker-inbox.jsonl (with sensitive URL that gets censored)
   const proposal = appendCrewInboxProposal(dir, {
     id: 'ph-var-1',
@@ -951,8 +965,10 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
       'engine/diagram-lint.js',
       'engine/postmortem-corpus.js',
       'engine/variant-scan.js',
+      'engine/graph-query.js',
       'engine/observability-mcp.js',
     ],
+    nativeGraph: 'native/propeller-graph',
     toolInstaller: 'scripts/install-tools.js',
     datasets: ['postmortems-danluu', 'k8s-cloud-outages'],
     foundryBuiltins: [],

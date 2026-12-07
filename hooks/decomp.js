@@ -891,11 +891,15 @@ function sanitizeInvariants(invariants, maxItems = 32) {
     const rule = sanitizeText(String(inv.rule || ''), 220);
     if (!rule) continue;
     const testFile = sanitizeRelPath(String(inv.testFile || '')) || '';
+    const testFiles = Array.isArray(inv.testFiles)
+      ? [...new Set(inv.testFiles.map((f) => sanitizeRelPath(String(f || ''))).filter(Boolean))].slice(0, 8)
+      : [];
     out.push({
       id: sanitizeText(String(inv.id || `INV-${String(out.length + 1).padStart(2, '0')}`), 24),
       module: sanitizeText(String(inv.module || '(root)'), 48),
       rule,
       ...(testFile ? { testFile } : {}),
+      ...(testFiles.length > 0 ? { testFiles } : {}),
     });
     if (out.length >= maxItems) break;
   }

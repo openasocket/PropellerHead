@@ -231,8 +231,10 @@ test('CLI --harness claude targets ONLY claude, strips installerTargets from dro
       'engine/diagram-lint.js',
       'engine/postmortem-corpus.js',
       'engine/variant-scan.js',
+      'engine/graph-query.js',
       'engine/observability-mcp.js',
     ]);
+    assert.strictEqual(repoManifest.tooling && repoManifest.tooling.nativeGraph, 'native/propeller-graph');
     assert.strictEqual(repoManifest.tooling && repoManifest.tooling.toolInstaller, 'scripts/install-tools.js');
 
     // Invalid --harness bogus fails closed with exit 1 and writes nothing

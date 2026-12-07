@@ -315,16 +315,19 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     'engine/diagram-lint.js',
     'engine/postmortem-corpus.js',
     'engine/variant-scan.js',
+    'engine/graph-query.js',
     'engine/observability-mcp.js',
   ];
   assert.deepStrictEqual(persona.tooling.engine, EXPECTED_ENGINES);
+  assert.strictEqual(persona.tooling.nativeGraph, 'native/propeller-graph');
 
   const realRoot = fs.realpathSync(ROOT);
   const toolingPathEntries = [
-    ...persona.tooling.engine.map((val, idx) => ({ field: `engine[${idx}]`, val })),
-    { field: 'toolInstaller', val: persona.tooling.toolInstaller },
+    ...persona.tooling.engine.map((val, idx) => ({ field: `engine[${idx}]`, val, expectDir: false })),
+    { field: 'nativeGraph', val: persona.tooling.nativeGraph, expectDir: true },
+    { field: 'toolInstaller', val: persona.tooling.toolInstaller, expectDir: false },
   ];
-  for (const { field, val } of toolingPathEntries) {
+  for (const { field, val, expectDir } of toolingPathEntries) {
     assert.strictEqual(typeof val, 'string', `tooling.${field} must be a string`);
     assert.ok(val.trim().length > 0, `tooling.${field} must be non-empty`);
     assert.strictEqual(/[\0\r\n]/.test(val), false, `tooling.${field} must not contain control chars`);
@@ -338,7 +341,13 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     const rel = path.relative(ROOT, resolved);
     assert.ok(rel && !rel.startsWith('..') && !path.isAbsolute(rel), `tooling.${field} escaped repo root`);
     assert.strictEqual(fs.existsSync(resolved), true, `tooling.${field} does not exist: ${val}`);
-    assert.strictEqual(fs.lstatSync(resolved).isFile(), true, `tooling.${field} must be a regular file: ${val}`);
+    const st = fs.lstatSync(resolved);
+    assert.strictEqual(st.isSymbolicLink(), false, `tooling.${field} must not be a symlink: ${val}`);
+    if (expectDir) {
+      assert.strictEqual(st.isDirectory(), true, `tooling.${field} must be a directory: ${val}`);
+    } else {
+      assert.strictEqual(st.isFile(), true, `tooling.${field} must be a regular file: ${val}`);
+    }
     const realTarget = fs.realpathSync(resolved);
     assert.ok(
       realTarget.startsWith(realRoot + path.sep),
@@ -373,17 +382,26 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'tooling'), false);
     assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'installerTargets'), false);
 
-    // Fail-closed validation rejects empty arrays, duplicates, traversal, absolute paths, and URLs in tooling metadata
+    // Fail-closed validation rejects empty arrays, duplicates, traversal, untrimmed whitespace, dot-segments, URI schemes, absolute paths, URLs, unknown keys, proto keys, bad dataset IDs, missing targets, and symlinks
     for (const badEngine of [
       [],
       ['engine/arch-audit.js', '../escape.js'],
       ['engine/arch-audit.js', 'engine/arch-audit.js'],
       '../escape.js',
+      ' ../escape.js',
       '/abs/engine.js',
+      ' /abs/engine.js',
       'https://example.com/engine.js',
+      'file:engine/arch-audit.js',
+      '.',
+      './engine/arch-audit.js',
     ]) {
       const badRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-manifest-'));
       badRoots.push(badRoot);
+      if (Array.isArray(badEngine) && badEngine.includes('engine/arch-audit.js')) {
+        fs.mkdirSync(path.join(badRoot, 'engine'), { recursive: true });
+        fs.writeFileSync(path.join(badRoot, 'engine', 'arch-audit.js'), '// engine\n', 'utf8');
+      }
       const badManifest = {
         ...persona,
         tooling: { ...persona.tooling, engine: badEngine },
@@ -393,6 +411,98 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
         () => loadAndValidatePersonaManifest(badRoot),
         /(?:relative repo-contained path|forbidden secret, URL|array must not be empty|duplicate entry)/
       );
+    }
+
+    const seedToolingFiles = (targetRoot) => {
+      fs.mkdirSync(path.join(targetRoot, 'engine'), { recursive: true });
+      fs.mkdirSync(path.join(targetRoot, 'scripts'), { recursive: true });
+      fs.mkdirSync(path.join(targetRoot, 'native', 'propeller-graph'), { recursive: true });
+      for (const engRel of EXPECTED_ENGINES) {
+        fs.writeFileSync(path.join(targetRoot, engRel), '// engine\n', 'utf8');
+      }
+      fs.writeFileSync(path.join(targetRoot, 'scripts', 'install-tools.js'), '// installer\n', 'utf8');
+    };
+
+    // Reject unknown tooling keys, __proto__ keys, unsafe dataset IDs, missing files, and symlinked tooling targets
+    {
+      const badKeyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-key-'));
+      badRoots.push(badKeyRoot);
+      fs.writeFileSync(
+        path.join(badKeyRoot, 'crew-persona.json'),
+        JSON.stringify({ ...persona, tooling: { ...persona.tooling, extraKey: 'bad' } }, null, 2),
+        'utf8'
+      );
+      assert.throws(() => loadAndValidatePersonaManifest(badKeyRoot), /unknown or forbidden/);
+
+      const protoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-proto-'));
+      badRoots.push(protoRoot);
+      const rawWithProto = JSON.stringify(persona, null, 2).replace(
+        '"schemaVersion": 1,',
+        '"schemaVersion": 1,\n  "__proto__": { "polluted": true },'
+      );
+      fs.writeFileSync(path.join(protoRoot, 'crew-persona.json'), rawWithProto, 'utf8');
+      assert.throws(() => loadAndValidatePersonaManifest(protoRoot), /forbidden|__proto__|prototype/i);
+
+      const badDatasetRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-ds-'));
+      badRoots.push(badDatasetRoot);
+      seedToolingFiles(badDatasetRoot);
+      fs.writeFileSync(
+        path.join(badDatasetRoot, 'crew-persona.json'),
+        JSON.stringify({ ...persona, tooling: { ...persona.tooling, datasets: ['../bad'] } }, null, 2),
+        'utf8'
+      );
+      assert.throws(() => loadAndValidatePersonaManifest(badDatasetRoot), /clean identifier/);
+
+      const missingTargetRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-missing-'));
+      badRoots.push(missingTargetRoot);
+      fs.writeFileSync(
+        path.join(missingTargetRoot, 'crew-persona.json'),
+        JSON.stringify(persona, null, 2),
+        'utf8'
+      );
+      assert.throws(() => loadAndValidatePersonaManifest(missingTargetRoot), /does not exist/);
+
+      const symRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-sym-'));
+      badRoots.push(symRoot);
+      const outsideTarget = path.join(tmpHome, 'outside-engine.js');
+      fs.writeFileSync(outsideTarget, '// outside\n', 'utf8');
+      fs.mkdirSync(path.join(symRoot, 'engine'), { recursive: true });
+      fs.mkdirSync(path.join(symRoot, 'scripts'), { recursive: true });
+      fs.symlinkSync(outsideTarget, path.join(symRoot, 'engine', 'arch-audit.js'));
+      fs.writeFileSync(path.join(symRoot, 'scripts', 'install-tools.js'), '// installer\n', 'utf8');
+      fs.writeFileSync(path.join(symRoot, 'crew-persona.json'), JSON.stringify(persona, null, 2), 'utf8');
+      assert.throws(() => loadAndValidatePersonaManifest(symRoot), /symlink|within repo root/i);
+
+      // Reject symlinked or traversal nativeGraph paths
+      const badNativeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-native-'));
+      badRoots.push(badNativeRoot);
+      seedToolingFiles(badNativeRoot);
+      fs.rmSync(path.join(badNativeRoot, 'native', 'propeller-graph'), { recursive: true, force: true });
+      const outsideNativeDir = path.join(tmpHome, 'outside-native-graph');
+      fs.mkdirSync(outsideNativeDir, { recursive: true });
+      fs.symlinkSync(outsideNativeDir, path.join(badNativeRoot, 'native', 'propeller-graph'));
+      fs.writeFileSync(path.join(badNativeRoot, 'crew-persona.json'), JSON.stringify(persona, null, 2), 'utf8');
+      assert.throws(() => loadAndValidatePersonaManifest(badNativeRoot), /symlink|within repo root/i);
+
+      // Allowlist drop-in stripping drops any unknown top-level field
+      const extraRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-extra-'));
+      badRoots.push(extraRoot);
+      seedToolingFiles(extraRoot);
+      fs.writeFileSync(
+        path.join(extraRoot, 'crew-persona.json'),
+        JSON.stringify({ ...persona, unexpectedTopField: 'strip-me' }, null, 2),
+        'utf8'
+      );
+      const extraCrewDir = path.join(tmpHome, 'crew-extra-cfg');
+      const extraReg = registerCrewPresence({
+        env: { HOME: tmpHome, USERPROFILE: tmpHome, CREW_CONFIG_DIR: extraCrewDir },
+        dryRun: false,
+        rootDir: extraRoot,
+      });
+      const extraDropIn = JSON.parse(fs.readFileSync(extraReg.targetPath, 'utf8'));
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(extraDropIn, 'unexpectedTopField'), false);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(extraDropIn, 'tooling'), false);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(extraDropIn, 'installerTargets'), false);
     }
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -414,8 +524,14 @@ test('static security scan across engine/, lib/, scripts/, and hooks/ + Chrome/C
       const rel = path.relative(ROOT, filePath);
       const src = fs.readFileSync(filePath, 'utf8');
 
+      const codeNoComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
       assert.strictEqual(/\bMath\.random\s*\(/.test(src), false, `${rel} must not use Math.random()`);
       assert.strictEqual(/\bshell\s*[:=]\s*(?:true|True)\b/.test(src), false, `${rel} must not use shell: true`);
+      assert.strictEqual(
+        /\bshell\s*:\s*(?!false\b)[A-Za-z0-9_$"'`[{]/i.test(codeNoComments),
+        false,
+        `${rel} must only pass literal shell: false`
+      );
       assert.strictEqual(
         /\b(?:curl|wget)\b[^\n|]*\|\s*(?:env\s+)?(?:ba|z|da|a|k)?sh\b/i.test(src),
         false,
@@ -450,7 +566,7 @@ test('static security scan across engine/, lib/, scripts/, and hooks/ + Chrome/C
   );
 });
 
-test('all 6 engine/ CLIs emit valid compact JSON <= 8192 UTF-8 bytes by default', () => {
+test('all 7 engine/ CLIs emit valid compact JSON <= 8192 UTF-8 bytes by default', () => {
   const tmpCrew = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-engine-'));
   try {
     const env = { ...process.env, CREW_CONFIG_DIR: tmpCrew };
@@ -460,6 +576,7 @@ test('all 6 engine/ CLIs emit valid compact JSON <= 8192 UTF-8 bytes by default'
       ['engine/diagram-lint.js', 'README.md', 'SPEC.md', '--no-cli', '--json'],
       ['engine/postmortem-corpus.js', '--query', 'state-race', '--enclave', '--json'],
       ['engine/variant-scan.js', '--symptom-traps', '--json'],
+      ['engine/graph-query.js', 'stats', '--json'],
       ['engine/observability-mcp.js', 'list', '--json'],
     ];
 
