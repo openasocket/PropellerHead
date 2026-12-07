@@ -15,6 +15,7 @@
   <a href="https://github.com/openasocket/PropellerHead">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
       <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed">
     </picture>
   </a>
@@ -32,6 +33,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.png">
     <img src="assets/hero.png" width="880" alt="PropellerHead: Slice every feature into an atomic, conflict-free dependency DAG with pre-mortem defenses; strip every bug and incident down to its root state transition, banned symptom trap, sibling variants, and permanent invariant.">
   </picture>
 </p>
@@ -57,28 +59,32 @@
       <td align="center">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
-          <img src="assets/logo.png" width="180" alt="Decomp Danny — Backwards Snapback Propeller Cap">
+          <img src="assets/logo.png" width="180" alt="Decomp Danny — Vintage Inventor Propeller Beanie">
         </picture><br><br>
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
           <img src="assets/badge.png" width="420" alt="PropellerHead Verified Badge — Decomp Danny">
         </picture><br><br>
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
           <img src="assets/seal.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
         </picture>
       </td>
       <td align="center">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dani-dark.png">
-          <img src="assets/logo-dani.png" width="180" alt="Decomp Dani — Tilted Newsboy Propeller Hat">
+          <img src="assets/logo-dani.png" width="180" alt="Decomp Dani — Vintage Inventor Newsboy Propeller Cap">
         </picture><br><br>
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dani-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/badge-dani-light.png">
           <img src="assets/badge-dani.png" width="420" alt="PropellerHead Verified Badge — Decomp Dani">
         </picture><br><br>
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
           <img src="assets/seal-dani.png" width="320" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
         </picture>
       </td>
@@ -88,7 +94,7 @@
 
 ---
 
-You know him — and you know her. Backwards snapback propeller cap (or tilted newsboy propeller hat) with a drafting pencil wedged behind the ear. Whiteboards covered in directed acyclic graphs, topological depth layers, and $T_0 \rightarrow \text{divergence} \rightarrow \text{crash}$ fault trees. Has chaired the post-mortem for every *"five subagents edited the same twelve files at once"* merge disaster and every *"I fixed the crash by wrapping `render()` in a `try/catch`"* band-aid in the organization's history.
+You know him — and you know her. Paneled propeller beanie (or tilted newsboy propeller cap), round spectacles, and a drafting pencil wedged behind the ear. Whiteboards covered in directed acyclic graphs, topological depth layers, and $T_0 \rightarrow \text{divergence} \rightarrow \text{crash}$ fault trees. Has chaired the post-mortem for every *"five subagents edited the same twelve files at once"* merge disaster and every *"I fixed the crash by wrapping `render()` in a `try/catch`"* band-aid in the organization's history.
 
 When an AI coding agent gets a complex feature prompt, its default instinct is to charge straight into editing a dozen files across four modules at once—tangling boundaries and colliding with parallel workers. When it gets a bug report or a failing test, its default instinct is even worse: it patches the **downstream symptom** (adding an optional-chaining `?.`, a default fallback, or a blind retry at the crash site) while leaving the corrupt upstream state transition alive to break three sibling modules tomorrow.
 
@@ -514,7 +520,7 @@ By the **Single-Owner State Rule** ([`CREW_PROTOCOL.md`](CREW_PROTOCOL.md)): eac
 
 ## 7. Crew Interface & Brand Assets
 
-All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering Dark** polarity (`<picture>` with `prefers-color-scheme: dark`). Rebuild with `python3 scripts/build-assets.py [option-key]` (requires Python 3 + Pillow).
+All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering Dark** polarity (`<picture>` with `prefers-color-scheme: dark` / `light`). Rebuild with `uv run --with pillow python3 scripts/build-assets.py` (or `python3 scripts/build-assets.py`, requires Python 3 + Pillow).
 
 | Asset Class | Light Mode File(s) | Dark Mode File(s) | Measured Dimensions & Render Target |
 | :--- | :--- | :--- | :--- |
@@ -529,10 +535,12 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/badge-light.png">
     <img src="assets/badge.png" width="468" height="28" alt="PropellerHead Verified: Clean Boundaries · Failure-Tested · Root-Cause Fixed">
   </picture><br>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/badge-dani-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/badge-dani-light.png">
     <img src="assets/badge-dani.png" width="468" height="28" alt="PropellerHead Verified (Decomp Dani): Clean Boundaries · Failure-Tested · Root-Cause Fixed">
   </picture>
 </p>
@@ -540,11 +548,13 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
     <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Danny">
   </picture>
   &nbsp;&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dani-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/seal-dani-light.png">
     <img src="assets/seal-dani.png" width="380" alt="Decomposed & Verified with PropellerHead — Decomp Dani">
   </picture>
 </p>
@@ -574,6 +584,7 @@ All brand artwork uses adaptive **Drafting Vellum Light** and **CAD Engineering 
   <a href="https://github.com/openasocket/PropellerHead">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
       <img src="assets/seal.png" width="380" alt="Decomposed & Verified with PropellerHead — Clean Boundaries · Failure-Tested · Root-Cause Fixed">
     </picture>
   </a>

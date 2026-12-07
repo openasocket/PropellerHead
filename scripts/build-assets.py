@@ -75,62 +75,83 @@ def draw_blueprint_grid(draw, x0, y0, x1, y1, step=32, color=(56, 189, 248, 18))
 
 def extract_clean_character_rgba(img_path, target_size=880):
     """
-    Takes a white-background black-ink portrait, flood-fills the exterior white background
-    to transparent (preserving interior white face/glasses/cap), crops tightly to the
-    character head & ink splatters, and returns a square RGBA image + die-cut dark-mode sticker.
+    Takes either a transparent die-cut cutout or a white-background black-ink portrait,
+    normalizes it to grayscale ink with clean transparency, crops tightly to the character
+    bust & ink accents, and returns (clean_rgba, die_cut_sticker_rgba, light_bg_rgba).
     """
     src = Image.open(img_path).convert("RGBA")
     w, h = src.size
     px = src.load()
 
-    visited = [[False] * w for _ in range(h)]
-    q = deque()
+    corners = (px[0, 0][3], px[w - 1, 0][3], px[0, h - 1][3], px[w - 1, h - 1][3])
+    is_transparent_cutout = all(a < 20 for a in corners)
 
-    def is_bg_white(r, g, b):
-        return r > 235 and g > 235 and b > 235
-
-    for x in range(w):
-        for y in (0, h - 1):
-            r, g, b, _ = px[x, y]
-            if is_bg_white(r, g, b) and not visited[y][x]:
-                visited[y][x] = True
-                q.append((x, y))
-    for y in range(h):
-        for x in (0, w - 1):
-            r, g, b, _ = px[x, y]
-            if is_bg_white(r, g, b) and not visited[y][x]:
-                visited[y][x] = True
-                q.append((x, y))
-
-    while q:
-        cx, cy = q.popleft()
-        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
-            if 0 <= nx < w and 0 <= ny < h and not visited[ny][nx]:
-                r, g, b, _ = px[nx, ny]
-                if is_bg_white(r, g, b):
-                    visited[ny][nx] = True
-                    q.append((nx, ny))
-
-    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out = Image.new("RGBA", (w, h), (255, 255, 255, 0))
     out_px = out.load()
     min_x, min_y, max_x, max_y = w, h, 0, 0
 
-    for y in range(h):
-        row_v = visited[y]
+    if is_transparent_cutout:
+        for y in range(h):
+            for x in range(w):
+                r, g, b, a = px[x, y]
+                if a == 0:
+                    continue
+                lum = int(0.299 * r + 0.587 * g + 0.114 * b)
+                out_px[x, y] = (lum, lum, lum, a)
+                if a > 10:
+                    if x < min_x:
+                        min_x = x
+                    if x > max_x:
+                        max_x = x
+                    if y < min_y:
+                        min_y = y
+                    if y > max_y:
+                        max_y = y
+    else:
+        visited = [[False] * w for _ in range(h)]
+        q = deque()
+
+        def is_bg_white(r, g, b):
+            return r > 235 and g > 235 and b > 235
+
         for x in range(w):
-            if row_v[x]:
-                continue
-            r, g, b, _ = px[x, y]
-            lum = int(0.299 * r + 0.587 * g + 0.114 * b)
-            out_px[x, y] = (lum, lum, lum, 255)
-            if x < min_x:
-                min_x = x
-            if x > max_x:
-                max_x = x
-            if y < min_y:
-                min_y = y
-            if y > max_y:
-                max_y = y
+            for y in (0, h - 1):
+                r, g, b, _ = px[x, y]
+                if is_bg_white(r, g, b) and not visited[y][x]:
+                    visited[y][x] = True
+                    q.append((x, y))
+        for y in range(h):
+            for x in (0, w - 1):
+                r, g, b, _ = px[x, y]
+                if is_bg_white(r, g, b) and not visited[y][x]:
+                    visited[y][x] = True
+                    q.append((x, y))
+
+        while q:
+            cx, cy = q.popleft()
+            for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                if 0 <= nx < w and 0 <= ny < h and not visited[ny][nx]:
+                    r, g, b, _ = px[nx, ny]
+                    if is_bg_white(r, g, b):
+                        visited[ny][nx] = True
+                        q.append((nx, ny))
+
+        for y in range(h):
+            row_v = visited[y]
+            for x in range(w):
+                if row_v[x]:
+                    continue
+                r, g, b, _ = px[x, y]
+                lum = int(0.299 * r + 0.587 * g + 0.114 * b)
+                out_px[x, y] = (lum, lum, lum, 255)
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
 
     if max_x <= min_x or max_y <= min_y:
         cropped = src
@@ -139,28 +160,28 @@ def extract_clean_character_rgba(img_path, target_size=880):
         c_box = (
             max(0, min_x - pad),
             max(0, min_y - pad),
-            min(w, max_x + pad),
-            min(h, max_y + pad),
+            min(w, max_x + pad + 1),
+            min(h, max_y + pad + 1),
         )
         cropped = out.crop(c_box)
 
     cw, ch = cropped.size
     side = max(cw, ch)
-    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-    sq.paste(cropped, ((side - cw) // 2, (side - ch) // 2), cropped)
-    sq = sq.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    sq_pre = Image.new("RGBA", (side, side), (255, 255, 255, 0))
+    sq_pre.paste(cropped, ((side - cw) // 2, (side - ch) // 2), cropped)
+    sq = sq_pre.resize((target_size, target_size), Image.Resampling.LANCZOS)
 
-    # Smooth organic rounded die-cut white sticker border version
+    # Smooth organic rounded die-cut white sticker border version (pure white RGB at soft alpha)
     alpha = sq.split()[3]
     blurred = alpha.filter(ImageFilter.GaussianBlur(radius=14))
-    dilated = blurred.point(lambda p: 255 if p > 5 else 0).filter(ImageFilter.GaussianBlur(radius=1.4))
-    sticker = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
-    white_layer = Image.new("RGBA", (target_size, target_size), (255, 255, 255, 255))
-    sticker.paste(white_layer, (0, 0), dilated)
-    sticker.paste(sq, (0, 0), sq)
+    dilated = blurred.point(lambda p: 255 if p > 8 else 0).filter(ImageFilter.GaussianBlur(radius=1.4))
+    sticker = Image.new("RGBA", (target_size, target_size), (255, 255, 255, 255))
+    sticker.putalpha(dilated)
+    sticker = Image.alpha_composite(sticker, sq)
 
-    light_bg = Image.new("RGBA", (target_size, target_size), (255, 255, 255, 255))
-    light_bg.paste(sq, (0, 0), sq)
+    light_pre = Image.new("RGBA", (side, side), (255, 255, 255, 255))
+    light_pre = Image.alpha_composite(light_pre, sq_pre)
+    light_bg = light_pre.resize((target_size, target_size), Image.Resampling.LANCZOS)
 
     return sq, sticker, light_bg
 
@@ -168,13 +189,18 @@ def extract_clean_character_rgba(img_path, target_size=880):
 def build_app_icon_styles(sticker_rgba, clean_rgba):
     """
     Produces 3 application icon & favicon options (512x512 master each) in Architectural Blueprint palette:
-      1. Style 1 (Die-Cut Sticker Icon): Floating white die-cut character head on transparent background
+      1. Style 1 (Crew Dark Squircle): Rounded dark squircle (#0c121b) + centered white die-cut sticker
       2. Style 2 (CAD Blueprint Squircle): Rounded squircle (#081220) with cyan/cobalt border & amber indicator
       3. Style 3 (Circular Blueprint Medallion): Circular token with cobalt/cyan ring & oversized character head
     """
     size = 512
 
-    s1 = sticker_rgba.resize((size, size), Image.Resampling.LANCZOS)
+    s1 = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d1 = ImageDraw.Draw(s1)
+    d1.rounded_rectangle((0, 0, size - 1, size - 1), radius=int(size * 0.20), fill=(12, 18, 27, 255))
+    char_s1 = sticker_rgba.resize((int(size * 0.86), int(size * 0.86)), Image.Resampling.LANCZOS)
+    offset1 = (size - char_s1.size[0]) // 2
+    s1.paste(char_s1, (offset1, offset1), char_s1)
 
     s2 = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d2 = ImageDraw.Draw(s2)
@@ -266,7 +292,7 @@ def render_hero_banner(clean_rgba, theme="dark"):
     f_box_b = load_mono_font(19, bold=True)
     f_box_g = load_mono_font(19, bold=False)
     f_box_m = load_mono_font(17, bold=False)
-    f_foot = load_mono_font(18, bold=False)
+    f_foot = load_mono_font(16, bold=False)
 
     c_muted = (82, 104, 128, 255) if is_light else (118, 144, 170, 255)
     c_code_base = (15, 23, 42, 255) if is_light else (216, 228, 242, 255)
@@ -277,7 +303,7 @@ def render_hero_banner(clean_rgba, theme="dark"):
     c_lead = (30, 41, 59, 255) if is_light else (196, 212, 228, 255)
     c_box_bg = (234, 243, 253, 255) if is_light else (12, 24, 42, 255)
 
-    d.text((54, 62), "~/propellerhead/v0.1  [ARCHITECTURAL BLUEPRINT]", fill=c_muted, font=f_path)
+    d.text((54, 62), "~/propellerhead/v0.2  [ARCHITECTURAL BLUEPRINT]", fill=c_muted, font=f_path)
 
     code_lines = [
         ("// 1. Forward Decomp: conflict-free parallel DAG slices", c_cyan),
@@ -333,7 +359,7 @@ def render_hero_banner(clean_rgba, theme="dark"):
     d.text((rx + 28, 694), "Persists DAG slices, pre-mortems, causal chains & invariants (.propellerhead.json)", fill=c_lead, font=f_box_m)
     d.text((rx + 28, 724), "and coordinates seamlessly with RainMaker, NeckBeard, Hipster & EdgeLord.", fill=c_lead, font=f_box_m)
 
-    d.text((rx, 816), "Claude Code · Codex · Copilot · Antigravity · Gemini CLI · Grok · Pi · OpenCode", fill=c_muted, font=f_foot)
+    d.text((rx, 816), "Claude Code · Codex · Copilot · Cursor · Antigravity · Gemini CLI · Grok · Pi · OpenCode", fill=c_muted, font=f_foot)
     return img
 
 
@@ -553,7 +579,8 @@ def embed_png_in_svg(png_path, svg_path, width, height, view_w, view_h, title, a
 
 def build_character_comparison_sheet(processed_options):
     card_w, card_h = 620, 420
-    sheet = Image.new("RGBA", (card_w * 2 + 48, card_h * 2 + 110), (9, 18, 31, 255))
+    rows = 1 if len(processed_options) <= 2 else 2
+    sheet = Image.new("RGBA", (card_w * 2 + 48, card_h * rows + 110), (9, 18, 31, 255))
     d = ImageDraw.Draw(sheet)
     f_header = load_mono_font(24, bold=True)
     f_title = load_mono_font(18, bold=True)
@@ -595,7 +622,7 @@ def build_icons_and_badges_sheet(s1, s2, s3, b1, b2, b3, seal1, seal2):
     d.text((24, 18), "APP ICON / FAVICON.ICO OPTIONS  &  ARCHITECTURAL BLUEPRINT BADGE OPTIONS", fill=(240, 246, 252, 255), font=f_hdr)
 
     icon_cards = [
-        ("Icon Style 1: Die-Cut Sticker", "Transparent bg + white sticker outline (.ico & PNGs)", s1),
+        ("Icon Style 1: Crew Dark Squircle", "Rounded dark squircle (#0c121b) + die-cut sticker", s1),
         ("Icon Style 2: CAD Blueprint Squircle", "Blueprint tile (#081220) + cyan border + amber dot", s2),
         ("Icon Style 3: Circular Blueprint Medallion", "Circular avatar token for GitHub, Slack & browser", s3),
     ]
@@ -646,10 +673,8 @@ def build_icons_and_badges_sheet(s1, s2, s3, b1, b2, b3, seal1, seal2):
 def main():
     os.makedirs(OPTIONS, exist_ok=True)
     raw_specs = [
-        ("option-b-backwards", "option-b-danny-backwards-cap.png", "Selected Danny (Option B): Backwards Snapback Propeller Cap", "Snapback strap in front + bill in back + pencil behind ear + spinning propeller"),
-        ("option-d-feminine", "option-d-dani-feminine-hat.png", "Selected Dani (Option D2): Feminine Newsboy Propeller Hat", "Tilted newsboy/beret propeller cap with ribbon bow + cat-eye horn-rims"),
-        ("option-d-classic", "option-d-dani-commander.png", "Selected Dani (Option D1): Classic Paneled Propeller Beanie", "Original paneled propeller beanie over wavy hair + horn-rimmed glasses"),
-        ("option-a", "option-a-danny-classic.png", "Archive Option A: Decomp Danny (Classic Beanie)", "Ribbed-cuff paneled propeller beanie + rectangular horn-rims"),
+        ("danny", "danny-cutout.png", "Decomp Danny (Option A): Vintage Inventor Beanie", "Paneled propeller beanie · round glasses · handlebar mustache"),
+        ("dani", "dani-cutout.png", "Decomp Dani (Option A): Vintage Inventor Newsboy", "Tilted newsboy propeller cap · round glasses · collar pen"),
     ]
 
     processed = []
@@ -698,7 +723,7 @@ def main():
     hero_dark.convert("RGB").save(os.path.join(ASSETS, "hero.jpg"), "JPEG", quality=95)
 
     # Save Decomp Dani Light & Dark Logos, Badges, and Seals
-    dani_choice = next((x for x in processed if x["key"] == "option-d-feminine"), None)
+    dani_choice = next((x for x in processed if x["key"] == "dani"), None)
     if dani_choice:
         dani_choice["light"].save(os.path.join(ASSETS, "logo-dani.png"), "PNG")
         dani_choice["sticker"].save(os.path.join(ASSETS, "logo-dani-dark.png"), "PNG")
@@ -721,7 +746,7 @@ def main():
     save_icon_pack(s3, os.path.join(OPTIONS, "icons-style-3-medallion"))
 
     save_icon_pack(s1, ASSETS)
-    s2.save(os.path.join(ASSETS, "app-icon.png"), "PNG")
+    s1.save(os.path.join(ASSETS, "app-icon.png"), "PNG")
 
     # Build Decomp Danny Badges (CAD Dark + Drafting Light + 3 Attestation Variants)
     b1_dark = render_repo_badge(default_choice["sticker"], default_choice["clean"], variant=1, theme="dark")
