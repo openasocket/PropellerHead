@@ -1,8 +1,8 @@
 'use strict';
 
 // Local architecture, coupling, temporal git co-change, layer-boundary, and DAG slice audit engine.
-// Consumes rustygraphify-out/graph.json, optional shell-free CLI analyzers, bounded git history,
-// and a pure-Node static require()/import fallback in compact <= 8 KiB JSON.
+// Consumes .propellerhead-graph/graph.json (via propeller-graph), optional shell-free CLI analyzers,
+// bounded git history, and a pure-Node static require()/import fallback in compact <= 8 KiB JSON.
 
 const fs = require('fs');
 const path = require('path');
@@ -24,7 +24,7 @@ const { validateDagSlices } = require('../hooks/decomp');
 const { findExecutableOnPath } = require('../hooks/tooling');
 
 const SCHEMA_VERSION = 'propellerhead.arch-audit.v1';
-const DEFAULT_GRAPH_REL = path.join('rustygraphify-out', 'graph.json');
+const DEFAULT_GRAPH_REL = path.join('.propellerhead-graph', 'graph.json');
 const DEFAULT_LAYERS_REL = '.neckbeard.json';
 const DEFAULT_SLICES_REL = '.propellerhead.json';
 
@@ -49,7 +49,7 @@ const IGNORED_DIRS = new Set([
   '.local',
   '.maestro',
   '.ai-audit',
-  'rustygraphify-out',
+  '.propellerhead-graph',
   '.sloptimize',
   'target',
   'vendor',
@@ -245,7 +245,61 @@ function summarizeCommunities(communitiesRaw, cohesionRaw, nodeToFile) {
   };
 }
 
-function loadRustyGraphifyGraph(graphPath, rootDir, options = {}) {
+function getEnvCaseInsensitive(env, key) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined) {
+    return env[key];
+  }
+  const upper = key.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === upper && v !== undefined) return v;
+  }
+  return undefined;
+}
+
+function isRegularExecutableNoSymlink(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim() || /[\r\n\0]/.test(candidatePath)) {
+    return false;
+  }
+  try {
+    const resolved = path.resolve(candidatePath);
+    assertNoAncestorSymlinks(resolved, 'propeller-graph binary');
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    if (process.platform !== 'win32') {
+      fs.accessSync(resolved, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolvePropellerGraphBin(env = process.env, _rootDir = null) {
+  const safeEnv = env || process.env;
+  const fromPath = findExecutableOnPath('propeller-graph', safeEnv);
+  if (fromPath) return fromPath;
+
+  const rawXdg = String(getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME') || '').trim();
+  const rawHome = String(
+    getEnvCaseInsensitive(safeEnv, 'HOME') || getEnvCaseInsensitive(safeEnv, 'USERPROFILE') || ''
+  ).trim();
+  const configBase = rawXdg || (rawHome ? path.join(rawHome, '.config') : '');
+  if (!configBase || /[\r\n\0]/.test(configBase)) return null;
+
+  const binDir = path.join(configBase, 'propellerhead', 'bin');
+  const binNames =
+    process.platform === 'win32' ? ['propeller-graph.exe', 'propeller-graph'] : ['propeller-graph'];
+  for (const binName of binNames) {
+    const candidate = path.join(binDir, binName);
+    if (isRegularExecutableNoSymlink(candidate)) {
+      return path.resolve(candidate);
+    }
+  }
+  return null;
+}
+
+function loadCodeGraph(graphPath, rootDir, options = {}) {
   const maxBytes = options.maxGraphBytes !== undefined ? options.maxGraphBytes : DEFAULT_MAX_GRAPH_BYTES;
   const stopDir = computeStopDir(graphPath, rootDir);
   const parsed = readJsonSafe(graphPath, {
@@ -317,7 +371,7 @@ function loadRustyGraphifyGraph(graphPath, rootDir, options = {}) {
   const communitySummary = summarizeCommunities(parsed.communities, parsed.cohesion_scores, nodeToFile);
 
   return {
-    source: 'rustygraphify',
+    source: 'propeller-graph',
     fileNodes,
     edgeWeights,
     crossFileEdgeCount,
@@ -1573,7 +1627,12 @@ function loadSlicesArrForAudit(slicesPath, resolvedRoot) {
 }
 
 function auditArchitecture(options = {}) {
-  const resolvedRoot = path.resolve(options.rootDir || process.cwd());
+  const rawRoot = options.rootDir !== undefined && options.rootDir !== null ? options.rootDir : process.cwd();
+  if (typeof rawRoot !== 'string' || !rawRoot.trim() || /[\r\n\0]/.test(rawRoot)) {
+    throw new Error(`Invalid root directory: ${String(rawRoot)}`);
+  }
+  const resolvedRoot = path.resolve(rawRoot);
+  assertNoAncestorSymlinks(resolvedRoot, 'root directory');
   const rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
   if (!rootStat || !rootStat.isDirectory()) {
     throw new Error(`Invalid root directory: ${resolvedRoot}`);
@@ -1590,29 +1649,60 @@ function auditArchitecture(options = {}) {
   const sourcesUsed = [];
   let communitySummary = { communityCount: 0, averageCohesion: null, lowCohesionCommunities: [] };
   let cliInfo = { used: [], skipped: [], fileNodes: new Set(), edgeWeights: new Map() };
+  const preCliSkipped = [];
 
-  let graphLoadedFromRusty = false;
-  let rustyCrossFileEdges = 0;
+  let graphLoadedFromCodeGraph = false;
+  let codeGraphCrossFileEdges = 0;
 
   if (options.graphPath) {
     const resolvedGraph = resolveUserPath(options.graphPath, resolvedRoot);
-    const g = loadRustyGraphifyGraph(resolvedGraph, resolvedRoot, options);
-    graphLoadedFromRusty = true;
-    rustyCrossFileEdges = g.crossFileEdgeCount;
+    const g = loadCodeGraph(resolvedGraph, resolvedRoot, options);
+    graphLoadedFromCodeGraph = true;
+    codeGraphCrossFileEdges = g.crossFileEdgeCount;
     communitySummary = g.communitySummary;
-    sourcesUsed.push('rustygraphify');
+    sourcesUsed.push(g.source);
     for (const n of g.fileNodes) mergedNodes.add(n);
     for (const [k, w] of g.edgeWeights.entries()) addEdge(mergedEdges, k.split('\0')[0], k.split('\0')[1], w);
   } else {
     const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
     assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
-    const st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+    let st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+
+    const shouldAttemptGraphBuild =
+      (options.buildGraph === true || !st) &&
+      options.noBuildGraph !== true &&
+      options.disableCliAnalyzers !== true;
+
+    if (shouldAttemptGraphBuild) {
+      const propellerBin = resolvePropellerGraphBin(options.env || process.env, resolvedRoot);
+      if (propellerBin) {
+        const buildTimeoutMs =
+          Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+            ? Math.min(60000, Math.max(100, Math.floor(Number(options.timeoutMs))))
+            : 30000;
+        const buildRes = runSafeCli(propellerBin, ['build', '--root', resolvedRoot, '--json'], {
+          cwd: resolvedRoot,
+          env: options.env || process.env,
+          enclave: Boolean(options.enclave),
+          timeoutMs: buildTimeoutMs,
+        });
+        if (!buildRes.ok) {
+          preCliSkipped.push({
+            tool: 'propeller-graph',
+            reason: buildRes.timedOut ? 'timeout' : `exit-${buildRes.status ?? 'err'}`,
+          });
+        }
+        assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
+        st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+      }
+    }
+
     if (st) {
-      const g = loadRustyGraphifyGraph(defaultGraph, resolvedRoot, options);
-      graphLoadedFromRusty = true;
-      rustyCrossFileEdges = g.crossFileEdgeCount;
+      const g = loadCodeGraph(defaultGraph, resolvedRoot, options);
+      graphLoadedFromCodeGraph = true;
+      codeGraphCrossFileEdges = g.crossFileEdgeCount;
       communitySummary = g.communitySummary;
-      sourcesUsed.push('rustygraphify');
+      sourcesUsed.push(g.source);
       for (const n of g.fileNodes) mergedNodes.add(n);
       for (const [k, w] of g.edgeWeights.entries()) addEdge(mergedEdges, k.split('\0')[0], k.split('\0')[1], w);
     }
@@ -1627,10 +1717,17 @@ function auditArchitecture(options = {}) {
     for (const n of cliInfo.fileNodes) mergedNodes.add(n);
     for (const [k, w] of cliInfo.edgeWeights.entries()) addEdge(mergedEdges, k.split('\0')[0], k.split('\0')[1], w);
   }
+  if (preCliSkipped.length > 0) {
+    cliInfo = {
+      ...cliInfo,
+      skipped: [...preCliSkipped, ...cliInfo.skipped],
+    };
+  }
 
   const needStaticFallback =
     options.forceStaticFallback === true ||
-    (!options.graphPath && (!graphLoadedFromRusty || (rustyCrossFileEdges === 0 && cliInfo.edgeWeights.size === 0)));
+    (!options.graphPath &&
+      (!graphLoadedFromCodeGraph || (codeGraphCrossFileEdges === 0 && cliInfo.edgeWeights.size === 0)));
 
   let staticScannedCount = 0;
   if (needStaticFallback) {
@@ -1793,6 +1890,8 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     graphPath: null,
     layersPath: null,
     slicesPath: null,
+    buildGraph: false,
+    noBuildGraph: false,
     gitCoupling: false,
     window: DEFAULT_GIT_WINDOW,
     top: DEFAULT_TOP,
@@ -1818,6 +1917,22 @@ function parseCliArgs(argv = process.argv.slice(2)) {
 
     if (flag === '--help' || flag === '-h') {
       opts.help = true;
+      continue;
+    }
+    if (flag === '--build-graph') {
+      if (inlineVal !== null) {
+        throw new Error(`Unexpected value for ${flag}`);
+      }
+      opts.buildGraph = true;
+      opts.noBuildGraph = false;
+      continue;
+    }
+    if (flag === '--no-build-graph') {
+      if (inlineVal !== null) {
+        throw new Error(`Unexpected value for ${flag}`);
+      }
+      opts.noBuildGraph = true;
+      opts.buildGraph = false;
       continue;
     }
     if (flag === '--git-coupling') {
@@ -1892,7 +2007,8 @@ function getHelpPayload() {
   return {
     ok: true,
     schema: SCHEMA_VERSION,
-    usage: 'node engine/arch-audit.js [--root <dir>] [--graph <path>] [--layers <path>] [--slices <path>] [--git-coupling] [--window <n>] [--top <n>] [--out <path>] [--enclave] [--json]',
+    usage:
+      'node engine/arch-audit.js [--root <dir>] [--graph <path>] [--build-graph|--no-build-graph] [--layers <path>] [--slices <path>] [--git-coupling] [--window <n>] [--top <n>] [--out <path>] [--enclave] [--json]',
     defaults: {
       graph: DEFAULT_GRAPH_REL,
       layers: DEFAULT_LAYERS_REL,
@@ -1931,6 +2047,7 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
 
 module.exports = {
   SCHEMA_VERSION,
+  DEFAULT_GRAPH_REL,
   DEFAULT_GIT_WINDOW,
   MAX_GIT_WINDOW,
   DEFAULT_TOP,
@@ -1939,9 +2056,12 @@ module.exports = {
   DEFAULT_MAX_SOURCE_BYTES,
   normalizeRelPath,
   moduleNameForRelPath,
+  resolveUserPath,
+  computeStopDir,
   stripJsComments,
   extractModuleSpecifiers,
-  loadRustyGraphifyGraph,
+  resolvePropellerGraphBin,
+  loadCodeGraph,
   scanStaticNodeDependencies,
   parseDepcruiseOutput,
   parseMadgeOutput,
