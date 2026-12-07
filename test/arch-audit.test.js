@@ -28,6 +28,9 @@ const {
   computeModuleMetrics,
   detectLayerViolations,
   analyzeSliceBoundaries,
+  parseDepcruiseOutput,
+  parseMadgeOutput,
+  runOptionalCliAnalyzers,
   auditArchitecture,
 } = require('../engine/arch-audit');
 
@@ -823,4 +826,236 @@ test('hardening regressions: proto pollution, key/overflow redaction, absolute o
     dagReport.crossSliceCouplings.some((c) => c.kind === 'parallel-import-coupling'),
     'directory-owned slices must emit cross-slice coupling'
   );
+});
+
+test('runOptionalCliAnalyzers: unit parsers, missing binaries, timeouts, malformed JSON, valid outputs & enclave mode', (t) => {
+  const tmpRoot = makeTmpDir(t, 'ph-cli-analyzers-');
+
+  // 1. Direct parser unit checks (valid, empty, malformed JSON, wrong root type, path traversal filtering)
+  const dcValid = parseDepcruiseOutput(
+    JSON.stringify({
+      modules: [
+        {
+          source: 'src/a.js',
+          dependencies: [{ resolved: 'src/b.js' }, { resolved: '../../etc/passwd' }],
+        },
+        { source: '../outside.js', dependencies: [{ resolved: 'src/a.js' }] },
+      ],
+    }),
+    tmpRoot
+  );
+  assert.strictEqual(dcValid.ok, true);
+  assert.deepStrictEqual([...dcValid.fileNodes].sort(), ['src/a.js', 'src/b.js']);
+  assert.strictEqual(dcValid.edgeWeights.get('src/a.js\0src/b.js'), 1);
+  assert.strictEqual(dcValid.edgeWeights.size, 1);
+
+  for (const badDc of ['', '   ', '{broken', '[]', 'null', JSON.stringify({ other: 1 })]) {
+    const r = parseDepcruiseOutput(badDc, tmpRoot);
+    assert.strictEqual(r.ok, false, `Expected parseDepcruiseOutput ok=false for ${JSON.stringify(badDc)}`);
+    assert.strictEqual(r.fileNodes.size, 0);
+    assert.strictEqual(r.edgeWeights.size, 0);
+  }
+
+  const mdValid = parseMadgeOutput(
+    JSON.stringify({
+      'src/x.js': ['src/y.js', '../../outside.js'],
+      '../escape.js': ['src/x.js'],
+    }),
+    tmpRoot
+  );
+  assert.strictEqual(mdValid.ok, true);
+  assert.deepStrictEqual([...mdValid.fileNodes].sort(), ['src/x.js', 'src/y.js']);
+  assert.strictEqual(mdValid.edgeWeights.get('src/x.js\0src/y.js'), 1);
+  assert.strictEqual(mdValid.edgeWeights.size, 1);
+
+  for (const badMd of ['', '   ', '{broken', '[]', 'null', '"str"']) {
+    const r = parseMadgeOutput(badMd, tmpRoot);
+    assert.strictEqual(r.ok, false, `Expected parseMadgeOutput ok=false for ${JSON.stringify(badMd)}`);
+    assert.strictEqual(r.fileNodes.size, 0);
+    assert.strictEqual(r.edgeWeights.size, 0);
+  }
+
+  // 2. Empty directory (no JS or Cargo markers) runs zero probes
+  const emptyRepo = makeTmpDir(t, 'ph-cli-empty-');
+  const emptyProbe = runOptionalCliAnalyzers(emptyRepo, { env: { PATH: '' } });
+  assert.deepStrictEqual(emptyProbe.used, []);
+  assert.deepStrictEqual(emptyProbe.skipped, []);
+
+  // 3. Missing binaries on PATH across JS-only, Cargo-only, and JS+Cargo repos
+  const jsRepo = makeTmpDir(t, 'ph-cli-js-');
+  writeFiles(jsRepo, { 'package.json': '{"name":"js-probe"}\n' });
+  const jsMissing = runOptionalCliAnalyzers(jsRepo, { env: { PATH: '' } });
+  assert.deepStrictEqual(jsMissing.used, []);
+  assert.deepStrictEqual(jsMissing.skipped, [
+    { tool: 'depcruise', reason: 'not-installed' },
+    { tool: 'madge', reason: 'not-installed' },
+    { tool: 'ast-grep', reason: 'not-installed' },
+  ]);
+
+  const cargoRepo = makeTmpDir(t, 'ph-cli-cargo-');
+  writeFiles(cargoRepo, { 'Cargo.toml': '[package]\nname="probe"\nversion="0.1.0"\n' });
+  const cargoMissing = runOptionalCliAnalyzers(cargoRepo, { env: { PATH: '' }, includeCargoBloat: true });
+  assert.deepStrictEqual(cargoMissing.used, []);
+  assert.deepStrictEqual(cargoMissing.skipped, [
+    { tool: 'cargo-modules', reason: 'not-installed' },
+    { tool: 'cargo-bloat', reason: 'not-installed' },
+  ]);
+
+  if (process.platform === 'win32') return;
+
+  const makeFakeBin = (binDir, name, scriptBody) => {
+    const binPath = path.join(binDir, name);
+    fs.writeFileSync(binPath, [`#!${process.execPath}`, '"use strict";', scriptBody].join('\n'), { mode: 0o755 });
+    fs.chmodSync(binPath, 0o755);
+    return binPath;
+  };
+
+  // 4. Partial install: only madge present -> depcruise & ast-grep skipped(not-installed), madge used
+  {
+    const binDir = makeTmpDir(t, 'ph-bin-partial-');
+    makeFakeBin(
+      binDir,
+      'madge',
+      'process.stdout.write(JSON.stringify({"src/a.js":["src/b.js"]}));\n'
+    );
+    const res = runOptionalCliAnalyzers(jsRepo, { env: { PATH: binDir } });
+    assert.deepStrictEqual(res.used, ['madge']);
+    assert.deepStrictEqual(res.skipped, [
+      { tool: 'depcruise', reason: 'not-installed' },
+      { tool: 'ast-grep', reason: 'not-installed' },
+    ]);
+    assert.strictEqual(res.edgeWeights.get('src/a.js\0src/b.js'), 1);
+  }
+
+  // 5. Timeout handling: slow depcruise triggers reason: 'timeout' quickly without blocking
+  {
+    const binDir = makeTmpDir(t, 'ph-bin-timeout-');
+    makeFakeBin(
+      binDir,
+      'depcruise',
+      'setTimeout(() => { process.stdout.write("{}"); process.exit(0); }, 5000);\n'
+    );
+    const t0 = Date.now();
+    const res = runOptionalCliAnalyzers(jsRepo, { env: { PATH: binDir }, timeoutMs: 150 });
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 2500, `Expected quick timeout (<2500ms), took ${elapsed}ms`);
+    assert.deepStrictEqual(res.used, []);
+    assert.deepStrictEqual(res.skipped, [
+      { tool: 'depcruise', reason: 'timeout' },
+      { tool: 'madge', reason: 'not-installed' },
+      { tool: 'ast-grep', reason: 'not-installed' },
+    ]);
+  }
+
+  // 6. Non-zero exit and malformed JSON must skip cleanly without polluting used or graph edges
+  {
+    const binDir = makeTmpDir(t, 'ph-bin-bad-');
+    makeFakeBin(binDir, 'depcruise', 'process.stdout.write("{bad json");\n');
+    makeFakeBin(binDir, 'madge', 'process.stdout.write("[]");\n');
+    makeFakeBin(binDir, 'sg', 'process.stderr.write("boom"); process.exit(2);\n');
+    const res = runOptionalCliAnalyzers(jsRepo, { env: { PATH: binDir } });
+    assert.deepStrictEqual(res.used, []);
+    assert.deepStrictEqual(res.skipped, [
+      { tool: 'depcruise', reason: 'malformed-json' },
+      { tool: 'madge', reason: 'malformed-json' },
+      { tool: 'ast-grep', reason: 'exit-2' },
+    ]);
+    assert.strictEqual(res.fileNodes.size, 0);
+    assert.strictEqual(res.edgeWeights.size, 0);
+  }
+
+  // 7. Full valid outputs across all 5 tools + scrubbed env + enclave --offline + auditArchitecture integration
+  {
+    const fullRepo = makeTmpDir(t, 'ph-cli-full-repo-');
+    const binDir = makeTmpDir(t, 'ph-bin-valid-');
+    const invLog = path.join(fullRepo, 'invocations.jsonl');
+    writeFiles(fullRepo, {
+      'package.json': '{"name":"full-repo"}\n',
+      'Cargo.toml': '[package]\nname="full-repo"\nversion="0.1.0"\n',
+      'src/a.js': 'module.exports = 1;\n',
+      'src/b.js': 'module.exports = 2;\n',
+    });
+
+    const commonLogger = [
+      'const fs = require("fs");',
+      `const logPath = ${JSON.stringify(invLog)};`,
+      'function record(tool) {',
+      '  fs.appendFileSync(logPath, JSON.stringify({',
+      '    tool,',
+      '    argv: process.argv.slice(2),',
+      '    nodeOpts: process.env.NODE_OPTIONS || null,',
+      '    ldPreload: process.env.LD_PRELOAD || null,',
+      '    httpProxy: process.env.HTTP_PROXY || null,',
+      '  }) + "\\n");',
+      '}',
+    ].join('\n');
+
+    makeFakeBin(
+      binDir,
+      'depcruise',
+      `${commonLogger}
+record("depcruise");
+process.stdout.write(JSON.stringify({
+  modules: [
+    { source: "src/a.js", dependencies: [{ resolved: "src/b.js" }, { resolved: "../../etc/passwd" }] }
+  ]
+}));`
+    );
+    makeFakeBin(
+      binDir,
+      'madge',
+      `${commonLogger}
+record("madge");
+process.stdout.write(JSON.stringify({ "src/b.js": ["src/a.js"] }));`
+    );
+    makeFakeBin(binDir, 'sg', `${commonLogger}\nrecord("ast-grep");\nprocess.stdout.write("ast-grep 0.30.0\\n");`);
+    makeFakeBin(binDir, 'cargo-modules', `${commonLogger}\nrecord("cargo-modules");\nprocess.stdout.write("crate\\n");`);
+    makeFakeBin(binDir, 'cargo-bloat', `${commonLogger}\nrecord("cargo-bloat");\nprocess.stdout.write("{}");`);
+
+    const poisonedEnv = {
+      PATH: binDir,
+      NODE_OPTIONS: '--require=/evil.js',
+      LD_PRELOAD: '/evil/preload.so',
+      HTTP_PROXY: 'http://127.0.0.1:9999',
+    };
+
+    const probe = runOptionalCliAnalyzers(fullRepo, {
+      env: poisonedEnv,
+      enclave: true,
+      includeCargoBloat: true,
+    });
+    assert.deepStrictEqual(probe.used, ['depcruise', 'madge', 'ast-grep', 'cargo-modules', 'cargo-bloat']);
+    assert.deepStrictEqual(probe.skipped, []);
+    assert.deepStrictEqual([...probe.fileNodes].sort(), ['src/a.js', 'src/b.js']);
+    assert.strictEqual(probe.edgeWeights.get('src/a.js\0src/b.js'), 1);
+    assert.strictEqual(probe.edgeWeights.get('src/b.js\0src/a.js'), 1);
+
+    const invocations = fs
+      .readFileSync(invLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.strictEqual(invocations.length, 5);
+    for (const inv of invocations) {
+      assert.strictEqual(inv.nodeOpts, null);
+      assert.strictEqual(inv.ldPreload, null);
+      assert.strictEqual(inv.httpProxy, null);
+    }
+    const cargoModInv = invocations.find((i) => i.tool === 'cargo-modules');
+    const cargoBloatInv = invocations.find((i) => i.tool === 'cargo-bloat');
+    assert.ok(cargoModInv.argv.includes('--offline'));
+    assert.ok(cargoBloatInv.argv.includes('--offline'));
+
+    // End-to-end auditArchitecture surfaces CLI-discovered SCC cycle without static fallback
+    const audit = auditArchitecture({
+      rootDir: fullRepo,
+      env: poisonedEnv,
+      enclave: true,
+      useCliAnalyzers: true,
+    });
+    assert.ok(audit.rawReport.sources.includes('depcruise'));
+    assert.ok(audit.rawReport.sources.includes('madge'));
+    assert.strictEqual(audit.rawReport.summary.cycles, 1);
+    assert.deepStrictEqual(audit.rawReport.cycles[0].nodes, ['src/a.js', 'src/b.js']);
+  }
 });

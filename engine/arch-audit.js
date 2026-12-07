@@ -511,15 +511,17 @@ function scanStaticNodeDependencies(rootDir, options = {}) {
 function parseDepcruiseOutput(stdout, rootDir) {
   const edgeWeights = new Map();
   const fileNodes = new Set();
-  if (!stdout || !stdout.trim()) return { fileNodes, edgeWeights };
+  if (!stdout || !stdout.trim()) return { ok: false, fileNodes, edgeWeights };
   let parsed;
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return { fileNodes, edgeWeights };
+    return { ok: false, fileNodes, edgeWeights };
   }
-  const modules = Array.isArray(parsed && parsed.modules) ? parsed.modules : [];
-  for (const mod of modules) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.modules)) {
+    return { ok: false, fileNodes, edgeWeights };
+  }
+  for (const mod of parsed.modules) {
     const from = normalizeRelPath(mod && mod.source, rootDir);
     if (!from) continue;
     fileNodes.add(from);
@@ -531,21 +533,21 @@ function parseDepcruiseOutput(stdout, rootDir) {
       addEdge(edgeWeights, from, to, 1);
     }
   }
-  return { fileNodes, edgeWeights };
+  return { ok: true, fileNodes, edgeWeights };
 }
 
 function parseMadgeOutput(stdout, rootDir) {
   const edgeWeights = new Map();
   const fileNodes = new Set();
-  if (!stdout || !stdout.trim()) return { fileNodes, edgeWeights };
+  if (!stdout || !stdout.trim()) return { ok: false, fileNodes, edgeWeights };
   let parsed;
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return { fileNodes, edgeWeights };
+    return { ok: false, fileNodes, edgeWeights };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { fileNodes, edgeWeights };
+    return { ok: false, fileNodes, edgeWeights };
   }
   for (const [rawFrom, rawDeps] of Object.entries(parsed)) {
     const from = normalizeRelPath(rawFrom, rootDir);
@@ -559,12 +561,16 @@ function parseMadgeOutput(stdout, rootDir) {
       addEdge(edgeWeights, from, to, 1);
     }
   }
-  return { fileNodes, edgeWeights };
+  return { ok: true, fileNodes, edgeWeights };
 }
 
 function runOptionalCliAnalyzers(rootDir, options = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const env = options.env || process.env;
+  const timeoutMs =
+    Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+      ? Math.min(60000, Math.max(100, Math.floor(Number(options.timeoutMs))))
+      : 10000;
   const used = [];
   const skipped = [];
   const fileNodes = new Set();
@@ -600,7 +606,7 @@ function runOptionalCliAnalyzers(rootDir, options = {}) {
       id: 'ast-grep',
       bins: ['sg', 'ast-grep'],
       args: ['--version'],
-      parse: () => ({ fileNodes: new Set(), edgeWeights: new Map() }),
+      parse: () => ({ ok: true, fileNodes: new Set(), edgeWeights: new Map() }),
     });
   }
   if (hasCargo) {
@@ -608,14 +614,14 @@ function runOptionalCliAnalyzers(rootDir, options = {}) {
       id: 'cargo-modules',
       bins: ['cargo-modules'],
       args: options.enclave ? ['dependencies', '--offline'] : ['dependencies'],
-      parse: () => ({ fileNodes: new Set(), edgeWeights: new Map() }),
+      parse: () => ({ ok: true, fileNodes: new Set(), edgeWeights: new Map() }),
     });
     if (options.includeCargoBloat === true) {
       probes.push({
         id: 'cargo-bloat',
         bins: ['cargo-bloat'],
         args: options.enclave ? ['--offline', '--message-format=json'] : ['--message-format=json'],
-        parse: () => ({ fileNodes: new Set(), edgeWeights: new Map() }),
+        parse: () => ({ ok: true, fileNodes: new Set(), edgeWeights: new Map() }),
       });
     }
   }
@@ -630,13 +636,17 @@ function runOptionalCliAnalyzers(rootDir, options = {}) {
       cwd: resolvedRoot,
       env,
       enclave: Boolean(options.enclave),
-      timeoutMs: 10000,
+      timeoutMs,
     });
     if (!res.ok) {
-      skipped.push({ tool: probe.id, reason: `exit-${res.status ?? 'err'}` });
+      skipped.push({ tool: probe.id, reason: res.timedOut ? 'timeout' : `exit-${res.status ?? 'err'}` });
       continue;
     }
     const parsed = probe.parse(res.stdout);
+    if (parsed && parsed.ok === false) {
+      skipped.push({ tool: probe.id, reason: 'malformed-json' });
+      continue;
+    }
     used.push(probe.id);
     for (const f of parsed.fileNodes) fileNodes.add(f);
     for (const [k, w] of parsed.edgeWeights.entries()) {
@@ -1933,6 +1943,8 @@ module.exports = {
   extractModuleSpecifiers,
   loadRustyGraphifyGraph,
   scanStaticNodeDependencies,
+  parseDepcruiseOutput,
+  parseMadgeOutput,
   runOptionalCliAnalyzers,
   buildGraphModel,
   findCircularDependencies,

@@ -516,3 +516,203 @@ test('Phase 2 checker remediations: ancestor --root symlink, Mermaid/D2 XSS, ben
   assert.strictEqual(wireRes.errors[0].message.includes('[CREW-SYNC]'), false);
   assert.throws(() => parseCliArgs(['ok.mmd', '--no-cli=false']), /Boolean flag/);
 });
+
+test('Mermaid and D2: advanced diagram constructs pass with 0 errors', () => {
+  const advancedMermaidFlow = [
+    'flowchart LR',
+    '  classDef hot fill:#fee,stroke:#c00',
+    '  subgraph outer ["Outer Zone"]',
+    '    direction TB',
+    '    subgraph inner ["Inner Zone"]',
+    '      A[Rect] --> B(Round)',
+    '      B -.-> C(["Stadium (v2)"])',
+    '      C ==> D[[Subroutine]]',
+    '      D <--> E[(Database)]',
+    '    end',
+    '    E --> F((Circle)) & G(((Stop)))',
+    '    F --> H{Decide} --> I{{Hexagon}}',
+    '    I --> J>Flag] --> K[/Parallelogram/]',
+    '    K --> L[\\Alt Par\\] --> M[/Trapezoid\\]',
+    '    M --> N[\\Inv Trap/]:::hot',
+    '  end',
+    '  class A,B hot',
+    '  style C stroke:#333',
+    '  linkStyle 0 stroke:#0a0',
+    '  click A "https://example.com/runbook" "Runbook" _blank',
+    '  click B href "/docs/flow"',
+    '  click C "mailto:ops@example.com"',
+  ].join('\n');
+  const flowRes = validateMermaid(advancedMermaidFlow);
+  assert.strictEqual(flowRes.valid, true, JSON.stringify(flowRes.errors));
+
+  const advancedSeq = [
+    'sequenceDiagram',
+    '  autonumber',
+    '  actor U as User',
+    '  box Internal Core',
+    '    participant G as Gateway',
+    '    participant S as Service',
+    '  end',
+    '  U->>+G: POST /order',
+    '  par Auth & Stock',
+    '    G->>S: verify()',
+    '  and',
+    '    G->>S: reserve()',
+    '  end',
+    '  critical Commit Tx',
+    '    S-->>G: committed',
+    '  option Timeout',
+    '    G-->>U: 504',
+    '  end',
+    '  rect rgb(240, 240, 255)',
+    '    opt Audit',
+    '      Note over G,S: Recorded',
+    '    end',
+    '    break Aborted',
+    '      G-->>-U: 499',
+    '    end',
+    '  end',
+  ].join('\n');
+  assert.strictEqual(validateMermaid(advancedSeq).valid, true);
+
+  const advancedState = [
+    'stateDiagram-v2',
+    '  state fork_state <<fork>>',
+    '  state join_state <<join>>',
+    '  state Composite {',
+    '    [*] --> SubA',
+    '    SubA --> SubB : next',
+    '    SubB --> [*]',
+    '  }',
+    '  [*] --> fork_state',
+    '  fork_state --> Composite',
+    '  Composite --> join_state',
+    '  join_state --> [*]',
+  ].join('\n');
+  assert.strictEqual(validateMermaid(advancedState).valid, true);
+
+  const advancedClass = [
+    'classDiagram',
+    '  namespace Billing {',
+    '    class Ledger~Entry~ {',
+    '      +List~Entry~ entries',
+    '      +append(Entry e) bool',
+    '    }',
+    '    class Invoice {',
+    '      +string id',
+    '    }',
+    '  }',
+    '  Ledger "1" *-- "many" Invoice : tracks',
+  ].join('\n');
+  assert.strictEqual(validateMermaid(advancedClass).valid, true);
+
+  const advancedEr = [
+    'erDiagram',
+    '  CUSTOMER ||--o{ ORDER : places',
+    '  ORDER }|--|{ LINE_ITEM : contains',
+    '  PRODUCT }o..o{ LINE_ITEM : referenced_by',
+    '  ORDER {',
+    '    string id PK',
+    '    string customer_id FK',
+    '    string code UK',
+    '  }',
+  ].join('\n');
+  assert.strictEqual(validateMermaid(advancedEr).valid, true);
+
+  const advancedD2 = [
+    'vars: {',
+    '  primary: "#1a2b3c"',
+    '}',
+    'classes: {',
+    '  critical: {',
+    '    style.stroke: ${primary}',
+    '    tags: [',
+    '      tier1',
+    '      prod',
+    '    ]',
+    '  }',
+    '}',
+    'grid-rows: 2',
+    'grid-columns: 2',
+    'platform: {',
+    '  users: {',
+    '    shape: sql_table',
+    '    id: int {constraint: primary_key}',
+    '    email: varchar {constraint: unique}',
+    '  }',
+    '  service: {',
+    '    shape: class',
+    '    +handle(req Request): Response',
+    '  }',
+    '  users -> service -> audit: "emit"',
+    '}',
+    '(platform.users -> platform.service)[0].style.stroke: red',
+    'platform.service.link: "https://docs.example.com/service"',
+    'flow: {',
+    '  shape: sequence_diagram',
+    '  client -> gateway: "GET /v1"',
+    '  gateway -> client: "200 OK"',
+    '}',
+    'spec: ||md',
+    '  | Key | Value |',
+    '  | --- | ----- |',
+    '  | SLA | 99.9% |',
+    '||',
+    'snippet: |ts',
+    '  export const ok = (x: number) => x > 0;',
+    '|',
+    'layers: {',
+    '  failover: {',
+    '    platform.service.class: critical',
+    '  }',
+    '}',
+    'scenarios: {',
+    '  degraded: {',
+    '    platform.users -> platform.service: "read-only"',
+    '  }',
+    '}',
+    'steps: {',
+    '  1: {',
+    '    platform.service.label: "Step 1"',
+    '  }',
+    '}',
+  ].join('\n');
+  const d2Res = validateD2(advancedD2, { noCli: true });
+  assert.strictEqual(d2Res.valid, true, JSON.stringify(d2Res.errors));
+});
+
+test('Mermaid and D2: click directive XSS, javascript:/vbscript:/data: URI obfuscation, and unsafe callbacks blocked', () => {
+  const unsafeClickVectors = [
+    'flowchart TD\n  click A "javascript:alert(1)"\n',
+    'flowchart TD\n  click A href "JAVASCRIPT:void(0)" "Open"\n',
+    'flowchart TD\n  click A "jav&#x09;ascript:alert(1)"\n',
+    'flowchart TD\n  click A "j&#x61;v&#97;script&#x3a;alert(1)"\n',
+    'flowchart TD\n  click A "javascript%3Aalert(1)"\n',
+    'flowchart TD\n  click A javascript:alert(1)\n',
+    'flowchart TD\n  click A "vbscript:msgbox(1)"\n',
+    'flowchart TD\n  click A "data:text/html,<script>alert(1)</script>"\n',
+    'flowchart TD\n  click A "data:image/svg+xml;base64,PHN2Zz4="\n',
+    'flowchart TD\n  click A call evilCallback(1)\n',
+    'flowchart TD\n  click A href "ftp://untrusted.example/x"\n',
+  ];
+
+  for (const vec of unsafeClickVectors) {
+    const res = validateMermaid(vec);
+    assert.strictEqual(res.valid, false, `Expected unsafe click rejection for: ${vec}`);
+    assert.ok(res.errors.some((e) => e.code === 'MERMAID_UNSAFE_HTML'), `Missing MERMAID_UNSAFE_HTML for: ${vec}`);
+  }
+
+  const d2TabJs = validateD2('a.link: "jav&#x09;ascript:alert(1)"\n', { noCli: true });
+  assert.strictEqual(d2TabJs.valid, false);
+  assert.ok(d2TabJs.errors.some((e) => e.code === 'D2_UNSAFE_HTML'));
+
+  const safeClickFlow = [
+    'flowchart TD',
+    '  A["Gateway"] --> B["Runbook"]',
+    '  click A "https://example.com/docs" "Open docs" _blank',
+    '  click B href "/runbooks/inc-42"',
+    '  click B "mailto:ops@example.com"',
+  ].join('\n');
+  const safeRes = validateMermaid(safeClickFlow);
+  assert.strictEqual(safeRes.valid, true, JSON.stringify(safeRes.errors));
+});

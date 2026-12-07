@@ -225,7 +225,14 @@ test('CLI --harness claude targets ONLY claude, strips installerTargets from dro
     // Repo crew-persona.json retains installerTargets and tooling intact
     const repoManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'crew-persona.json'), 'utf8'));
     assert.ok(repoManifest.installerTargets && Array.isArray(repoManifest.installerTargets.harnesses));
-    assert.strictEqual(repoManifest.tooling && repoManifest.tooling.engine, 'engine/arch-audit.js');
+    assert.deepStrictEqual(repoManifest.tooling && repoManifest.tooling.engine, [
+      'engine/arch-audit.js',
+      'engine/slice-verify.js',
+      'engine/diagram-lint.js',
+      'engine/postmortem-corpus.js',
+      'engine/variant-scan.js',
+      'engine/observability-mcp.js',
+    ]);
     assert.strictEqual(repoManifest.tooling && repoManifest.tooling.toolInstaller, 'scripts/install-tools.js');
 
     // Invalid --harness bogus fails closed with exit 1 and writes nothing

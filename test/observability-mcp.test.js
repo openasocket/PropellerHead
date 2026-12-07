@@ -825,3 +825,181 @@ test('Checker remediations: timeline sanitization/ordering, deep JSON, CLI --enc
   assert.strictEqual(hardCapJson.cappedToHardCeiling, true);
   assert.ok(typeof hardCapJson.fenced === 'string' && hardCapJson.fenced.endsWith('</untrusted_external_human_data>'));
 });
+
+test('Interleaved multi-service traces (OTel, Loki, Jaeger) reconstruct chronological T_0 -> divergence -> symptom', () => {
+  // 1. Out-of-order OTel resourceSpans across 4 services
+  const otelMultiService = fenceUntrustedPayload('otel', {
+    resourceSpans: [
+      {
+        resource: { attributes: [{ key: 'service.name', value: { stringValue: 'payments-db' } }] },
+        scopeSpans: [
+          {
+            spans: [
+              {
+                name: 'INSERT payments_ledger',
+                spanId: 'sp-4',
+                parentSpanId: 'sp-3',
+                startTimeUnixNano: '1764928803000000000',
+                status: { code: 2, message: 'deadlock detected on shard-3' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        resource: { attributes: [{ key: 'service.name', value: { stringValue: 'inventory-svc' } }] },
+        scopeSpans: [
+          {
+            spans: [
+              {
+                name: 'reserve_stock',
+                spanId: 'sp-3',
+                parentSpanId: 'sp-2',
+                startTimeUnixNano: '1764928802000000000',
+                status: { code: 0 },
+                events: [{ name: 'lock retry backoff stale lease', timeUnixNano: '1764928802500000000' }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        resource: { attributes: [{ key: 'service.name', value: { stringValue: 'api-gateway' } }] },
+        scopeSpans: [
+          {
+            spans: [
+              {
+                name: 'POST /checkout',
+                spanId: 'sp-1',
+                startTimeUnixNano: '1764928800000000000',
+                status: { code: 0 },
+              },
+              {
+                name: 'POST /checkout response',
+                spanId: 'sp-5',
+                parentSpanId: 'sp-1',
+                startTimeUnixNano: '1764928804000000000',
+                status: { code: 2, message: 'HTTP 503 upstream checkout failed' },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        resource: { attributes: [{ key: 'service.name', value: { stringValue: 'auth-svc' } }] },
+        scopeSpans: [
+          {
+            spans: [
+              {
+                name: 'verify_session',
+                spanId: 'sp-2',
+                parentSpanId: 'sp-1',
+                startTimeUnixNano: '1764928801000000000',
+                status: { code: 0 },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const otelHints = extractTimelineHints(otelMultiService);
+  assert.strictEqual(otelHints.ok, true);
+  assert.strictEqual(otelHints.eventCount, 6);
+  assert.strictEqual(otelHints.timeline.t0.service, 'api-gateway');
+  assert.ok(otelHints.timeline.t0.message.includes('POST /checkout'));
+  assert.strictEqual(otelHints.timeline.divergence.service, 'inventory-svc');
+  assert.ok(otelHints.timeline.divergence.message.includes('lock retry backoff'));
+  assert.strictEqual(otelHints.timeline.symptom.service, 'api-gateway');
+  assert.ok(otelHints.timeline.symptom.message.includes('503 upstream checkout failed'));
+  assert.ok(otelHints.candidateFailureClasses.includes('state-race'));
+  assert.ok(otelHints.candidateFailureClasses.includes('retry-storm'));
+  assert.match(otelHints.causalChainHint, /^T_0 \(.*POST \/checkout.*\) -> divergence \(.*lock retry backoff.*\) -> symptom \(.*503 upstream checkout failed.*\)$/);
+
+  // 2. Interleaved multi-stream Loki logs across 4 services with background noise and post-symptom warn
+  const lokiMultiStream = fenceUntrustedPayload('loki', {
+    data: {
+      result: [
+        {
+          stream: { service: 'metrics-collector', level: 'info' },
+          values: [
+            ['1764928800500000000', 'scrape cycle ok'],
+            ['1764928803500000000', 'scrape cycle ok'],
+          ],
+        },
+        {
+          stream: { service: 'worker-pool', level: 'warn' },
+          values: [
+            ['1764928802000000000', 'queue full backoff throttling active'],
+            ['1764928805000000000', 'post-incident cleanup warning ignored'],
+          ],
+        },
+        {
+          stream: { service: 'edge-proxy', level: 'info' },
+          values: [['1764928800000000000', 'ingress request accepted']],
+        },
+        {
+          stream: { service: 'billing-db', level: 'error' },
+          values: [['1764928804000000000', 'fatal econnrefused pool exhausted']],
+        },
+      ],
+    },
+  });
+
+  const lokiHints = extractTimelineHints(lokiMultiStream);
+  assert.strictEqual(lokiHints.timeline.t0.service, 'edge-proxy');
+  assert.strictEqual(lokiHints.timeline.divergence.service, 'worker-pool');
+  assert.ok(lokiHints.timeline.divergence.message.includes('queue full backoff'));
+  assert.strictEqual(lokiHints.timeline.symptom.service, 'billing-db');
+  assert.ok(lokiHints.timeline.symptom.message.includes('econnrefused pool exhausted'));
+  assert.strictEqual(lokiHints.timeline.divergence.message.includes('post-incident'), false);
+
+  // 3. Multi-service Jaeger trace resolves processes[processID].serviceName and CHILD_OF references
+  const jaegerTrace = extractTimelineHints({
+    data: [
+      {
+        traceID: 'trace-multi-01',
+        processes: {
+          p1: { serviceName: 'api-gateway' },
+          p2: { serviceName: 'order-svc' },
+          p3: { serviceName: 'payments-db' },
+        },
+        spans: [
+          {
+            spanID: 's3',
+            processID: 'p3',
+            operationName: 'db.commit deadlock',
+            startTime: 1764928803000000,
+            references: [{ refType: 'CHILD_OF', spanID: 's2' }],
+            tags: [{ key: 'error', value: true }],
+          },
+          {
+            spanID: 's1',
+            processID: 'p1',
+            operationName: 'HTTP POST /orders',
+            startTime: 1764928801000000,
+            tags: [],
+          },
+          {
+            spanID: 's2',
+            processID: 'p2',
+            operationName: 'order.retry timeout',
+            startTime: 1764928802000000,
+            references: [{ refType: 'CHILD_OF', spanID: 's1' }],
+            tags: [],
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.strictEqual(jaegerTrace.ok, true);
+  assert.strictEqual(jaegerTrace.eventCount, 3);
+  assert.strictEqual(jaegerTrace.timeline.t0.service, 'api-gateway');
+  assert.strictEqual(jaegerTrace.timeline.t0.message, 'HTTP POST /orders');
+  assert.strictEqual(jaegerTrace.timeline.divergence.service, 'order-svc');
+  assert.strictEqual(jaegerTrace.timeline.divergence.message, 'order.retry timeout');
+  assert.strictEqual(jaegerTrace.timeline.symptom.service, 'payments-db');
+  assert.strictEqual(jaegerTrace.timeline.symptom.message, 'db.commit deadlock');
+});

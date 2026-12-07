@@ -309,9 +309,22 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     'crew-persona.json must define a "tooling" plain object'
   );
 
+  const EXPECTED_ENGINES = [
+    'engine/arch-audit.js',
+    'engine/slice-verify.js',
+    'engine/diagram-lint.js',
+    'engine/postmortem-corpus.js',
+    'engine/variant-scan.js',
+    'engine/observability-mcp.js',
+  ];
+  assert.deepStrictEqual(persona.tooling.engine, EXPECTED_ENGINES);
+
   const realRoot = fs.realpathSync(ROOT);
-  for (const field of ['engine', 'toolInstaller']) {
-    const val = persona.tooling[field];
+  const toolingPathEntries = [
+    ...persona.tooling.engine.map((val, idx) => ({ field: `engine[${idx}]`, val })),
+    { field: 'toolInstaller', val: persona.tooling.toolInstaller },
+  ];
+  for (const { field, val } of toolingPathEntries) {
     assert.strictEqual(typeof val, 'string', `tooling.${field} must be a string`);
     assert.ok(val.trim().length > 0, `tooling.${field} must be non-empty`);
     assert.strictEqual(/[\0\r\n]/.test(val), false, `tooling.${field} must not contain control chars`);
@@ -360,8 +373,15 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'tooling'), false);
     assert.strictEqual(Object.prototype.hasOwnProperty.call(dropIn, 'installerTargets'), false);
 
-    // Fail-closed validation rejects traversal, absolute paths, and URLs in tooling metadata
-    for (const badEngine of ['../escape.js', '/abs/engine.js', 'https://example.com/engine.js']) {
+    // Fail-closed validation rejects empty arrays, duplicates, traversal, absolute paths, and URLs in tooling metadata
+    for (const badEngine of [
+      [],
+      ['engine/arch-audit.js', '../escape.js'],
+      ['engine/arch-audit.js', 'engine/arch-audit.js'],
+      '../escape.js',
+      '/abs/engine.js',
+      'https://example.com/engine.js',
+    ]) {
       const badRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-manifest-'));
       badRoots.push(badRoot);
       const badManifest = {
@@ -371,7 +391,7 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
       fs.writeFileSync(path.join(badRoot, 'crew-persona.json'), JSON.stringify(badManifest, null, 2), 'utf8');
       assert.throws(
         () => loadAndValidatePersonaManifest(badRoot),
-        /(?:relative repo-contained path|forbidden secret, URL)/
+        /(?:relative repo-contained path|forbidden secret, URL|array must not be empty|duplicate entry)/
       );
     }
   } finally {
@@ -464,5 +484,62 @@ test('all 6 engine/ CLIs emit valid compact JSON <= 8192 UTF-8 bytes by default'
     }
   } finally {
     fs.rmSync(tmpCrew, { recursive: true, force: true });
+  }
+});
+
+test('--help contract test for every CLI entrypoint declared in crew-persona.json', () => {
+  const persona = JSON.parse(fs.readFileSync(path.join(ROOT, 'crew-persona.json'), 'utf8'));
+  const engines = Array.isArray(persona.tooling.engine) ? persona.tooling.engine : [persona.tooling.engine];
+  const scriptEntrypoints = [persona.installerScript, persona.tooling.toolInstaller];
+
+  for (const engineRel of engines) {
+    for (const flag of ['--help', '-h']) {
+      const res = spawnSync(process.execPath, [path.join(ROOT, engineRel), flag], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 10000,
+        shell: false,
+      });
+      assert.strictEqual(res.status, 0, `${engineRel} ${flag} failed: ${res.stderr}`);
+      assert.strictEqual(res.stderr, '', `${engineRel} ${flag} must emit empty stderr`);
+      const byteLen = Buffer.byteLength(res.stdout || '', 'utf8');
+      assert.ok(byteLen > 0 && byteLen <= MAX_ENGINE_JSON_BYTES, `${engineRel} ${flag} bytes=${byteLen}`);
+
+      const help = JSON.parse(res.stdout);
+      assert.strictEqual(help.ok, true, `${engineRel} ${flag} ok must be true`);
+      assert.strictEqual(typeof help.schema, 'string', `${engineRel} ${flag} schema must be a string`);
+      assert.ok(help.schema.length > 0, `${engineRel} ${flag} schema must be non-empty`);
+      if (typeof help.usage === 'string') {
+        assert.ok(help.usage.trim().length > 0, `${engineRel} ${flag} usage string must be non-empty`);
+      } else {
+        assert.ok(
+          help.usage && typeof help.usage === 'object' && !Array.isArray(help.usage) && Object.keys(help.usage).length > 0,
+          `${engineRel} ${flag} usage must be a non-empty string or map`
+        );
+        for (const u of Object.values(help.usage)) {
+          assert.ok(typeof u === 'string' && u.trim().length > 0);
+        }
+      }
+      assert.ok(
+        help.defaults && typeof help.defaults === 'object' && !Array.isArray(help.defaults),
+        `${engineRel} ${flag} defaults must be a plain object`
+      );
+    }
+  }
+
+  for (const scriptRel of scriptEntrypoints) {
+    for (const flag of ['--help', '-h']) {
+      const res = spawnSync(process.execPath, [path.join(ROOT, scriptRel), flag], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 10000,
+        shell: false,
+      });
+      assert.strictEqual(res.status, 0, `${scriptRel} ${flag} failed: ${res.stderr}`);
+      assert.strictEqual(res.stderr, '', `${scriptRel} ${flag} must emit empty stderr`);
+      const byteLen = Buffer.byteLength(res.stdout || '', 'utf8');
+      assert.ok(byteLen > 0 && byteLen <= MAX_ENGINE_JSON_BYTES, `${scriptRel} ${flag} bytes=${byteLen}`);
+      assert.match(res.stdout, /Usage:/, `${scriptRel} ${flag} must include Usage:`);
+    }
   }
 });

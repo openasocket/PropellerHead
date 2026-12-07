@@ -178,11 +178,9 @@ function validateOptionalToolingMetadata(tooling) {
   if (!tooling || typeof tooling !== 'object' || Array.isArray(tooling)) {
     throw new Error('Invalid crew-persona.json: "tooling" must be a JSON object');
   }
-  for (const field of ['engine', 'toolInstaller']) {
-    if (tooling[field] === undefined) continue;
-    const val = tooling[field];
+  const validatePathEntry = (val, label) => {
     if (typeof val !== 'string' || !val.trim()) {
-      throw new Error(`Invalid crew-persona.json: "tooling.${field}" must be a non-empty relative path`);
+      throw new Error(`Invalid crew-persona.json: "tooling.${label}" must be a non-empty relative path`);
     }
     if (
       /[\0\r\n]/.test(val) ||
@@ -192,8 +190,29 @@ function validateOptionalToolingMetadata(tooling) {
       /^[A-Za-z]:/.test(val) ||
       val.split(/[\\/]/).includes('..')
     ) {
-      throw new Error(`Invalid crew-persona.json: "tooling.${field}" must be a relative repo-contained path`);
+      throw new Error(`Invalid crew-persona.json: "tooling.${label}" must be a relative repo-contained path`);
     }
+  };
+  if (tooling.engine !== undefined) {
+    if (Array.isArray(tooling.engine)) {
+      if (tooling.engine.length === 0) {
+        throw new Error('Invalid crew-persona.json: "tooling.engine" array must not be empty');
+      }
+      const seenEngines = new Set();
+      for (let i = 0; i < tooling.engine.length; i += 1) {
+        const entry = tooling.engine[i];
+        validatePathEntry(entry, `engine[${i}]`);
+        if (seenEngines.has(entry)) {
+          throw new Error(`Invalid crew-persona.json: duplicate entry in "tooling.engine": ${entry}`);
+        }
+        seenEngines.add(entry);
+      }
+    } else {
+      validatePathEntry(tooling.engine, 'engine');
+    }
+  }
+  if (tooling.toolInstaller !== undefined) {
+    validatePathEntry(tooling.toolInstaller, 'toolInstaller');
   }
   for (const listField of ['datasets', 'foundryBuiltins']) {
     if (tooling[listField] === undefined) continue;

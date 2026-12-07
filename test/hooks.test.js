@@ -945,7 +945,14 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
     harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
   });
   assert.deepStrictEqual(persona.tooling, {
-    engine: 'engine/arch-audit.js',
+    engine: [
+      'engine/arch-audit.js',
+      'engine/slice-verify.js',
+      'engine/diagram-lint.js',
+      'engine/postmortem-corpus.js',
+      'engine/variant-scan.js',
+      'engine/observability-mcp.js',
+    ],
     toolInstaller: 'scripts/install-tools.js',
     datasets: ['postmortems-danluu', 'k8s-cloud-outages'],
     foundryBuiltins: [],

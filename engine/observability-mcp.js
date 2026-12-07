@@ -1808,16 +1808,27 @@ function extractEventsFromObject(obj, depth = 0) {
   if (traceList) {
     for (const item of traceList) {
       if (item && Array.isArray(item.spans)) {
+        const procMap = item.processes && typeof item.processes === 'object' ? item.processes : null;
         for (const sp of item.spans) {
           if (!sp || typeof sp !== 'object') continue;
           const hasErrTag = Array.isArray(sp.tags) && sp.tags.some((t) => t && t.key === 'error' && t.value === true);
+          const resolvedService =
+            (procMap && sp.processID && procMap[sp.processID] && procMap[sp.processID].serviceName) ||
+            sp.processID ||
+            sp.service;
+          const childOfRef = Array.isArray(sp.references)
+            ? sp.references.find((r) => r && r.refType === 'CHILD_OF' && (r.spanID || r.spanId))
+            : null;
+          const resolvedParentSpanId =
+            sp.parentSpanId ||
+            (childOfRef ? (childOfRef.spanID || childOfRef.spanId) : null);
           pushEvent({
             timestamp: sp.startTime || sp.timestamp,
-            service: sp.processID || sp.service,
+            service: resolvedService,
             level: hasErrTag ? 'error' : 'info',
             message: sp.operationName || sp.name || 'span',
             spanId: sp.spanID || sp.spanId,
-            parentSpanId: sp.parentSpanId,
+            parentSpanId: resolvedParentSpanId,
             isError: hasErrTag,
           });
         }

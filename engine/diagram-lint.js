@@ -93,9 +93,18 @@ const UNSAFE_HTML_RULES = Object.freeze([
   { pattern: /<math\b/i, label: '<math>' },
   { pattern: /<base\b/i, label: '<base>' },
   { pattern: /<[a-z][^>\r\n]*\bon[a-z]{2,40}\s*=/i, label: 'inline event handler (on*=)' },
-  { pattern: /\bjava[\s\x00-\x20]*script\s*:/i, label: 'javascript: URI' },
-  { pattern: /\bvbscript\s*:/i, label: 'vbscript: URI' },
-  { pattern: /\bdata\s*:\s*text\/html\b/i, label: 'data:text/html URI' },
+  {
+    pattern: /\bj[\t\r\n\x00-\x1f]*a[\t\r\n\x00-\x1f]*v[\t\r\n\x00-\x1f]*a[\s\x00-\x20]*s[\t\r\n\x00-\x1f]*c[\t\r\n\x00-\x1f]*r[\t\r\n\x00-\x1f]*i[\t\r\n\x00-\x1f]*p[\t\r\n\x00-\x1f]*t\s*:/i,
+    label: 'javascript: URI',
+  },
+  {
+    pattern: /\bv[\t\r\n\x00-\x1f]*b[\t\r\n\x00-\x1f]*s[\t\r\n\x00-\x1f]*c[\t\r\n\x00-\x1f]*r[\t\r\n\x00-\x1f]*i[\t\r\n\x00-\x1f]*p[\t\r\n\x00-\x1f]*t\s*:/i,
+    label: 'vbscript: URI',
+  },
+  {
+    pattern: /\bdata\s*:\s*(?:text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/javascript|application\/javascript)\b/i,
+    label: 'data: URI',
+  },
 ]);
 
 const MERMAID_UNSAFE_SECURITY_LEVEL_RE = /securityLevel["']?\s*[:=]\s*["']?(?:loose|antiscript)\b/i;
@@ -294,6 +303,77 @@ function decodeBasicHtmlEntities(text) {
     .replace(/&newline;/gi, '\n')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>');
+}
+
+const ALLOWED_CLICK_URI_SCHEMES = new Set(['http', 'https', 'mailto']);
+
+function checkMermaidClickDirective(line, lineNo, errors) {
+  const match = /^\s*click\s+[A-Za-z0-9_.-]+\s+(.+)$/i.exec(String(line ?? ''));
+  if (!match) return;
+  if (errors.some((e) => e.code === 'MERMAID_UNSAFE_HTML' && e.line === lineNo)) {
+    return;
+  }
+
+  let tail = match[1].trim();
+  if (/^call\b/i.test(tail)) {
+    errors.push(
+      makeIssue(
+        'error',
+        'MERMAID_UNSAFE_HTML',
+        `Unsafe Mermaid click callback rejected at line ${lineNo}`,
+        lineNo
+      )
+    );
+    return;
+  }
+
+  tail = tail.replace(/^href\s+/i, '').trim();
+  if (!tail) return;
+
+  let target = '';
+  if (tail[0] === '"' || tail[0] === "'") {
+    const q = tail[0];
+    let end = 1;
+    while (end < tail.length) {
+      if (tail[end] === '\\' && q === '"' && end + 1 < tail.length) {
+        end += 2;
+        continue;
+      }
+      if (tail[end] === q) break;
+      end += 1;
+    }
+    target = tail.slice(1, end);
+  } else {
+    const tokMatch = /^(\S+)/.exec(tail);
+    target = tokMatch ? tokMatch[1] : '';
+  }
+
+  const decoded = decodeBasicHtmlEntities(target);
+  let pct = decoded;
+  try {
+    pct = decodeURIComponent(decoded);
+  } catch {
+    pct = decoded;
+  }
+
+  for (const candidate of [decoded, pct]) {
+    const compact = String(candidate || '').replace(/[\s\x00-\x20]+/g, '');
+    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(compact);
+    if (schemeMatch) {
+      const scheme = schemeMatch[1].toLowerCase();
+      if (!ALLOWED_CLICK_URI_SCHEMES.has(scheme)) {
+        errors.push(
+          makeIssue(
+            'error',
+            'MERMAID_UNSAFE_HTML',
+            `Unsafe Mermaid click URI scheme '${scheme}:' rejected at line ${lineNo}`,
+            lineNo
+          )
+        );
+        return;
+      }
+    }
+  }
 }
 
 function checkUnsafeHtml(line, lineNo, errors, code = 'MERMAID_UNSAFE_HTML') {
@@ -740,6 +820,7 @@ function validateMermaid(source, options = {}) {
 
     findOutsideQuotesDoubleQuoteError(rawBodyLine, absLineNo, errors);
     checkMermaidLineBrackets(rawBodyLine, absLineNo, headerKind, multiLineBraceStack, errors);
+    checkMermaidClickDirective(rawBodyLine, absLineNo, errors);
 
     if (headerKind === 'flowchart' || headerKind === 'graph') {
       if (/^subgraph(?:\s|$)/.test(trimmedBody)) {
