@@ -1,19 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+pub mod boundary;
+pub mod c_family;
+pub mod csharp;
+pub mod dart;
+pub mod elixir;
 pub mod go_lang;
+pub mod java_jvm;
 pub mod js_ts;
+pub mod lua;
+pub mod php;
 pub mod python;
 pub mod resolve;
+pub mod ruby;
 pub mod rust_lang;
 pub mod sfc;
+pub mod shell;
 pub mod strip;
+pub mod swift;
+pub mod zig;
 
-use crate::walk::Language;
+use std::collections::BTreeMap;
+
+use crate::walk::{DiscoveredFile, Language};
 
 pub use resolve::{join_and_normalize_within_root, LocalResolver};
 pub use strip::{
-    build_line_starts, collect_identifier_references, line_for_offset, strip_comments_and_strings,
-    CommentStyle, StringLit, StrippedSource,
+    build_line_starts, collect_identifier_references, is_plain_ident, is_string_tok, lex_tokens,
+    line_for_offset, strip_comments_and_strings, CommentStyle, StringLit, StrippedSource, Token,
 };
 
 /// Category of an extracted module/file dependency statement.
@@ -113,9 +127,31 @@ pub fn scan_source(language: Language, src: &str) -> ScannedFile {
         Language::Rust => rust_lang::scan_rust(src),
         Language::Python => python::scan_python(src),
         Language::Go => go_lang::scan_go(src),
-        // Tier-2 and boundary languages are wired in Task 1.3.
-        _ => ScannedFile::default(),
+        Language::Java | Language::Kotlin | Language::Scala => java_jvm::scan_jvm(src, language),
+        Language::C | Language::Cpp | Language::ObjC => c_family::scan_c_family(src),
+        Language::CSharp => csharp::scan_csharp(src),
+        Language::Ruby => ruby::scan_ruby(src),
+        Language::Php => php::scan_php(src),
+        Language::Swift => swift::scan_swift(src),
+        Language::Dart => dart::scan_dart(src),
+        Language::Elixir => elixir::scan_elixir(src),
+        Language::Zig => zig::scan_zig(src),
+        Language::Lua => lua::scan_lua(src),
+        Language::Shell => shell::scan_shell(src),
+        Language::Protobuf => boundary::scan_protobuf(src),
+        Language::Terraform => boundary::scan_terraform(src),
     }
+}
+
+/// Compute deterministic sorted per-language node counts (`language_id -> file_count`) for graph stats.
+pub fn count_nodes_by_language(files: &[DiscoveredFile]) -> BTreeMap<String, usize> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for file in files {
+        *counts
+            .entry(file.language.as_str().to_string())
+            .or_insert(0) += 1;
+    }
+    counts
 }
 
 #[cfg(test)]
@@ -575,5 +611,482 @@ module.exports = { buildGraph };
             .definitions
             .iter()
             .any(|d| d.name == "buildGraph" && d.kind == SymbolKind::Function));
+    }
+
+    #[test]
+    fn jvm_c_family_csharp_ruby_php_swift_scanners_extract_real_edges_and_defs() {
+        // Java / Kotlin / Scala
+        let java_src = r#"
+package com.example.core;
+// import com.example.FakeComment;
+import com.example.util.Helper;
+import static com.example.math.Calc.*;
+public class Engine {
+    private String note = "import com.example.FakeString;";
+}
+public interface Runner {}
+"#;
+        let java = scan_source(Language::Java, java_src);
+        let java_imps: Vec<&str> = java.imports.iter().map(|i| i.raw.as_str()).collect();
+        assert_eq!(java_imps, vec!["com.example.util.Helper", "com.example.math.Calc.*"]);
+        assert!(java.definitions.iter().any(|d| d.name == "com.example.core" && d.kind == SymbolKind::Package));
+        assert!(java.definitions.iter().any(|d| d.name == "Engine" && d.kind == SymbolKind::Class && d.exported));
+        assert!(java.definitions.iter().any(|d| d.name == "Runner" && d.kind == SymbolKind::Interface));
+
+        let kt_src = r#"
+package com.example.app
+import com.example.core.Engine
+object AppRegistry
+fun runApp(): Unit {}
+"#;
+        let kt = scan_source(Language::Kotlin, kt_src);
+        assert_eq!(kt.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), vec!["com.example.core.Engine"]);
+        assert!(kt.definitions.iter().any(|d| d.name == "AppRegistry" && d.kind == SymbolKind::Module));
+        assert!(kt.definitions.iter().any(|d| d.name == "runApp" && d.kind == SymbolKind::Function));
+
+        let scala_src = r#"
+package com.example.svc
+import com.example.core.{Engine, Runner => R}
+trait Service
+def handle(): Unit = ()
+"#;
+        let scala = scan_source(Language::Scala, scala_src);
+        assert_eq!(
+            scala.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["com.example.core.Engine", "com.example.core.Runner"]
+        );
+        assert!(scala.definitions.iter().any(|d| d.name == "Service" && d.kind == SymbolKind::Trait));
+        assert!(scala.definitions.iter().any(|d| d.name == "handle" && d.kind == SymbolKind::Function));
+
+        // C / C++ / Objective-C
+        let cpp_src = r#"
+// #include "fake_comment.h"
+#include <stdio.h>
+#include "engine/graph.hpp"
+#import "bridge.h"
+struct Node { int id; };
+class GraphIndex {};
+int compute_score(int x) { return x; }
+@interface BridgeView
+@end
+"#;
+        let cpp = scan_source(Language::Cpp, cpp_src);
+        assert_eq!(
+            cpp.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["engine/graph.hpp", "bridge.h"]
+        );
+        assert!(cpp.definitions.iter().any(|d| d.name == "Node" && d.kind == SymbolKind::Struct));
+        assert!(cpp.definitions.iter().any(|d| d.name == "GraphIndex" && d.kind == SymbolKind::Class));
+        assert!(cpp.definitions.iter().any(|d| d.name == "compute_score" && d.kind == SymbolKind::Function));
+        assert!(cpp.definitions.iter().any(|d| d.name == "BridgeView" && d.kind == SymbolKind::Class));
+
+        // C#
+        let cs_src = r#"
+using MyApp.Services;
+namespace MyApp.Api;
+public record OrderDto(int Id);
+public interface IOrderRepo {}
+public struct Metric {}
+public class OrderController {
+    void Run() { using (var s = Open()) {} }
+}
+"#;
+        let cs = scan_source(Language::CSharp, cs_src);
+        assert_eq!(cs.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), vec!["MyApp.Services"]);
+        assert!(cs.definitions.iter().any(|d| d.name == "MyApp.Api" && d.kind == SymbolKind::Package));
+        assert!(cs.definitions.iter().any(|d| d.name == "OrderDto" && d.kind == SymbolKind::Class));
+        assert!(cs.definitions.iter().any(|d| d.name == "IOrderRepo" && d.kind == SymbolKind::Interface));
+        assert!(cs.definitions.iter().any(|d| d.name == "Metric" && d.kind == SymbolKind::Struct));
+
+        // Ruby
+        let rb_src = r#"
+# require_relative 'fake'
+require_relative 'utils/helper'
+require 'core/engine'
+module Billing
+  class Invoice
+    def calculate_total
+    end
+  end
+end
+"#;
+        let rb = scan_source(Language::Ruby, rb_src);
+        assert_eq!(
+            rb.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["./utils/helper", "core/engine"]
+        );
+        assert!(rb.definitions.iter().any(|d| d.name == "Billing" && d.kind == SymbolKind::Module));
+        assert!(rb.definitions.iter().any(|d| d.name == "Invoice" && d.kind == SymbolKind::Class));
+        assert!(rb.definitions.iter().any(|d| d.name == "calculate_total" && d.kind == SymbolKind::Function));
+
+        // PHP
+        let php_src = r#"<?php
+namespace App\Http;
+use App\Services\{Auth, Mailer};
+require_once __DIR__ . '/bootstrap.php';
+interface Guard {}
+trait Auditable {}
+class LoginController {
+    public function handle() {}
+}
+"#;
+        let php = scan_source(Language::Php, php_src);
+        assert_eq!(
+            php.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["App\\Services\\Auth", "App\\Services\\Mailer", "./bootstrap.php"]
+        );
+        assert!(php.definitions.iter().any(|d| d.name == "App\\Http" && d.kind == SymbolKind::Package));
+        assert!(php.definitions.iter().any(|d| d.name == "Guard" && d.kind == SymbolKind::Interface));
+        assert!(php.definitions.iter().any(|d| d.name == "Auditable" && d.kind == SymbolKind::Trait));
+        assert!(php.definitions.iter().any(|d| d.name == "LoginController" && d.kind == SymbolKind::Class));
+        assert!(php.definitions.iter().any(|d| d.name == "handle" && d.kind == SymbolKind::Function));
+
+        // Swift
+        let swift_src = r#"
+import Foundation
+import CoreKit
+public protocol Store {}
+public struct Item {}
+public enum Status { case ok }
+public class Manager {
+    public func sync() {}
+}
+"#;
+        let swift = scan_source(Language::Swift, swift_src);
+        assert_eq!(
+            swift.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["Foundation", "CoreKit"]
+        );
+        assert!(swift.definitions.iter().any(|d| d.name == "Store" && d.kind == SymbolKind::Interface));
+        assert!(swift.definitions.iter().any(|d| d.name == "Item" && d.kind == SymbolKind::Struct));
+        assert!(swift.definitions.iter().any(|d| d.name == "Status" && d.kind == SymbolKind::Enum));
+        assert!(swift.definitions.iter().any(|d| d.name == "Manager" && d.kind == SymbolKind::Class));
+        assert!(swift.definitions.iter().any(|d| d.name == "sync" && d.kind == SymbolKind::Function));
+    }
+
+    #[test]
+    fn dart_elixir_zig_lua_shell_and_boundary_scanners_extract_real_edges_and_defs() {
+        // Dart
+        let dart_src = r#"
+import 'package:my_app/models/user.dart';
+export 'widgets/card.dart';
+part 'screen.g.dart';
+class HomeScreen {}
+mixin LoggerMixin {}
+extension StringExt on String {}
+"#;
+        let dart = scan_source(Language::Dart, dart_src);
+        assert_eq!(
+            dart.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["package:my_app/models/user.dart", "widgets/card.dart", "screen.g.dart"]
+        );
+        assert!(dart.definitions.iter().any(|d| d.name == "HomeScreen" && d.kind == SymbolKind::Class));
+        assert!(dart.definitions.iter().any(|d| d.name == "LoggerMixin" && d.kind == SymbolKind::Trait));
+        assert!(dart.definitions.iter().any(|d| d.name == "StringExt" && d.kind == SymbolKind::Impl));
+
+        // Elixir
+        let ex_src = r#"
+defmodule MyApp.Accounts do
+  @doc """
+  alias MyApp.FakeDoc
+  """
+  alias MyApp.{Repo, User}
+  import Ecto.Query
+  use GenServer
+  require Logger
+  def fetch_user(id), do: Repo.get(User, id)
+  defp helper(x), do: x
+end
+"#;
+        let ex = scan_source(Language::Elixir, ex_src);
+        assert_eq!(
+            ex.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["MyApp.Repo", "MyApp.User", "Ecto.Query", "GenServer", "Logger"]
+        );
+        assert!(ex.definitions.iter().any(|d| d.name == "MyApp.Accounts" && d.kind == SymbolKind::Module));
+        assert!(ex.definitions.iter().any(|d| d.name == "fetch_user" && d.kind == SymbolKind::Function && d.exported));
+        assert!(ex.definitions.iter().any(|d| d.name == "helper" && d.kind == SymbolKind::Function && !d.exported));
+
+        // Zig
+        let zig_src = r#"
+const std = @import("std");
+const util = @import("./util.zig");
+pub const Mode = enum { fast, safe };
+pub const Graph = struct { count: usize };
+pub fn build() void {}
+"#;
+        let zig = scan_source(Language::Zig, zig_src);
+        assert_eq!(zig.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), vec!["std", "./util.zig"]);
+        assert!(zig.definitions.iter().any(|d| d.name == "Mode" && d.kind == SymbolKind::Enum && d.exported));
+        assert!(zig.definitions.iter().any(|d| d.name == "Graph" && d.kind == SymbolKind::Struct && d.exported));
+        assert!(zig.definitions.iter().any(|d| d.name == "build" && d.kind == SymbolKind::Function && d.exported));
+
+        // Lua
+        let lua_src = r#"
+--[[
+  require("fake.block")
+]]
+-- dofile("fake_line.lua")
+local cfg = require("app.config")
+dofile("scripts/init.lua")
+local function secret() end
+function M.start() return cfg end
+"#;
+        let lua = scan_source(Language::Lua, lua_src);
+        assert_eq!(
+            lua.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["app.config", "scripts/init.lua"]
+        );
+        assert!(lua.definitions.iter().any(|d| d.name == "secret" && !d.exported));
+        assert!(lua.definitions.iter().any(|d| d.name == "M.start" && d.exported));
+
+        // Shell
+        let sh_src = r#"#!/usr/bin/env bash
+# source ./fake.sh
+source "${SCRIPT_DIR}/lib/common.sh"
+. ./env.sh
+function deploy_app() {
+  echo "ok"
+}
+cleanup_tmp() {
+  echo "done"
+}
+"#;
+        let sh = scan_source(Language::Shell, sh_src);
+        assert_eq!(
+            sh.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(),
+            vec!["./lib/common.sh", "./env.sh"]
+        );
+        assert!(sh.definitions.iter().any(|d| d.name == "deploy_app" && d.kind == SymbolKind::Function));
+        assert!(sh.definitions.iter().any(|d| d.name == "cleanup_tmp" && d.kind == SymbolKind::Function));
+
+        // Protobuf
+        let proto_src = r#"
+syntax = "proto3";
+package api.v1;
+import "common/types.proto";
+message UserRequest { string id = 1; }
+service UserService {
+  rpc GetUser(UserRequest) returns (UserRequest);
+}
+"#;
+        let proto = scan_source(Language::Protobuf, proto_src);
+        assert_eq!(proto.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), vec!["common/types.proto"]);
+        assert!(proto.definitions.iter().any(|d| d.name == "UserRequest" && d.kind == SymbolKind::Message));
+        assert!(proto.definitions.iter().any(|d| d.name == "UserService" && d.kind == SymbolKind::Service));
+        assert!(proto.definitions.iter().any(|d| d.name == "GetUser" && d.kind == SymbolKind::Function));
+
+        // Terraform
+        let tf_src = r#"
+# module "fake" { source = "./fake" }
+module "vpc" {
+  source = "./modules/vpc"
+}
+resource "aws_s3_bucket" "logs" {}
+data "aws_caller_identity" "current" {}
+output "vpc_id" { value = module.vpc.id }
+"#;
+        let tf = scan_source(Language::Terraform, tf_src);
+        assert_eq!(tf.imports.iter().map(|i| i.raw.as_str()).collect::<Vec<_>>(), vec!["./modules/vpc"]);
+        assert!(tf.definitions.iter().any(|d| d.name == "vpc" && d.kind == SymbolKind::Module));
+        assert!(tf.definitions.iter().any(|d| d.name == "aws_s3_bucket.logs" && d.kind == SymbolKind::Resource));
+        assert!(tf.definitions.iter().any(|d| d.name == "data.aws_caller_identity.current" && d.kind == SymbolKind::Resource));
+        assert!(tf.exports.contains(&"vpc_id".to_string()));
+    }
+
+    #[test]
+    fn tier2_local_resolver_and_language_counts_are_deterministic() {
+        let resolver = LocalResolver::from_paths([
+            "src/main/java/com/example/core/Engine.java",
+            "src/main/java/com/example/app/App.java",
+            "include/engine/graph.hpp",
+            "src/main.cpp",
+            "app/runner.rb",
+            "app/utils/helper.rb",
+            "src/Services/Auth.php",
+            "src/Http/Login.php",
+            "lib/main.dart",
+            "lib/models/user.dart",
+            "lib/my_app/accounts/user.ex",
+            "lib/my_app/web.ex",
+            "src/main.zig",
+            "src/util.zig",
+            "lua/app/config.lua",
+            "scripts/deploy.sh",
+            "scripts/lib/common.sh",
+            "proto/common/types.proto",
+            "proto/api/user.proto",
+            "infra/main.tf",
+            "infra/modules/vpc/main.tf",
+            "infra/modules/vpc/outputs.tf",
+        ]);
+
+        assert_eq!(
+            resolver.resolve_import(
+                "src/main/java/com/example/app/App.java",
+                Language::Java,
+                &ImportSpec {
+                    raw: "com.example.core.Engine".to_string(),
+                    kind: ImportKind::Namespace,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["src/main/java/com/example/core/Engine.java"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "src/main.cpp",
+                Language::Cpp,
+                &ImportSpec {
+                    raw: "engine/graph.hpp".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["include/engine/graph.hpp"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "app/runner.rb",
+                Language::Ruby,
+                &ImportSpec {
+                    raw: "./utils/helper".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["app/utils/helper.rb"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "src/Http/Login.php",
+                Language::Php,
+                &ImportSpec {
+                    raw: "App\\Services\\Auth".to_string(),
+                    kind: ImportKind::Namespace,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["src/Services/Auth.php"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "lib/main.dart",
+                Language::Dart,
+                &ImportSpec {
+                    raw: "package:my_app/models/user.dart".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["lib/models/user.dart"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "lib/my_app/web.ex",
+                Language::Elixir,
+                &ImportSpec {
+                    raw: "MyApp.Accounts.User".to_string(),
+                    kind: ImportKind::Namespace,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["lib/my_app/accounts/user.ex"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "src/main.zig",
+                Language::Zig,
+                &ImportSpec {
+                    raw: "./util.zig".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["src/util.zig"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "lua/app/init.lua",
+                Language::Lua,
+                &ImportSpec {
+                    raw: "app.config".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["lua/app/config.lua"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "scripts/deploy.sh",
+                Language::Shell,
+                &ImportSpec {
+                    raw: "./lib/common.sh".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["scripts/lib/common.sh"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "proto/api/user.proto",
+                Language::Protobuf,
+                &ImportSpec {
+                    raw: "common/types.proto".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["proto/common/types.proto"]
+        );
+        assert_eq!(
+            resolver.resolve_import(
+                "infra/main.tf",
+                Language::Terraform,
+                &ImportSpec {
+                    raw: "./modules/vpc".to_string(),
+                    kind: ImportKind::RelativeOrPath,
+                    symbols: vec![],
+                    line: 1,
+                }
+            ),
+            vec!["infra/modules/vpc/main.tf", "infra/modules/vpc/outputs.tf"]
+        );
+
+        let files = vec![
+            DiscoveredFile {
+                rel_path: "a.java".to_string(),
+                mtime_secs: 1,
+                size_bytes: 10,
+                language: Language::Java,
+            },
+            DiscoveredFile {
+                rel_path: "b.java".to_string(),
+                mtime_secs: 1,
+                size_bytes: 10,
+                language: Language::Java,
+            },
+            DiscoveredFile {
+                rel_path: "main.tf".to_string(),
+                mtime_secs: 1,
+                size_bytes: 10,
+                language: Language::Terraform,
+            },
+        ];
+        let counts = count_nodes_by_language(&files);
+        assert_eq!(counts.get("java"), Some(&2));
+        assert_eq!(counts.get("terraform"), Some(&1));
     }
 }

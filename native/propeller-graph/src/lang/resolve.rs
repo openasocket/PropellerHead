@@ -127,7 +127,7 @@ impl LocalResolver {
     pub fn resolve_import(
         &self,
         from_file: &str,
-        _language: Language,
+        language: Language,
         spec: &ImportSpec,
     ) -> Vec<String> {
         let mut targets = BTreeSet::new();
@@ -177,13 +177,19 @@ impl LocalResolver {
                 }
             }
             ImportKind::RelativeOrPath => {
-                if let Some(hit) = self.resolve_generic_relative(from_file, &spec.raw) {
+                for hit in self.resolve_relative_or_path(from_file, language, &spec.raw) {
                     if hit != from_file {
                         targets.insert(hit);
                     }
                 }
             }
-            ImportKind::Namespace => {}
+            ImportKind::Namespace => {
+                for hit in self.resolve_namespace_import(language, &spec.raw) {
+                    if hit != from_file {
+                        targets.insert(hit);
+                    }
+                }
+            }
         }
 
         targets.into_iter().collect()
@@ -287,6 +293,246 @@ impl LocalResolver {
         }
 
         None
+    }
+
+    fn resolve_relative_or_path(
+        &self,
+        from_file: &str,
+        language: Language,
+        raw_spec: &str,
+    ) -> Vec<String> {
+        let clean = raw_spec.trim().replace('\\', "/");
+        if clean.is_empty() {
+            return Vec::new();
+        }
+        let (from_dir, _) = split_parent_and_name(from_file);
+
+        match language {
+            Language::Terraform => {
+                // Local Terraform modules point to a directory containing `.tf` files.
+                if let Some(target_dir) = join_and_normalize_within_root(from_dir, &clean) {
+                    let prefix = if target_dir.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{target_dir}/")
+                    };
+                    let mut hits = Vec::new();
+                    for path in &self.file_set {
+                        if path.ends_with(".tf") {
+                            let in_dir = if prefix.is_empty() {
+                                !path.contains('/')
+                            } else if let Some(rest) = path.strip_prefix(&prefix) {
+                                !rest.contains('/')
+                            } else {
+                                false
+                            };
+                            if in_dir {
+                                hits.push(path.clone());
+                            }
+                        }
+                    }
+                    return hits;
+                }
+                Vec::new()
+            }
+            Language::Dart => {
+                if clean.starts_with("dart:") {
+                    return Vec::new();
+                }
+                if let Some(after_pkg) = clean.strip_prefix("package:") {
+                    if let Some((_, rel_under_lib)) = after_pkg.split_once('/') {
+                        if let Some(norm) = join_and_normalize_within_root("lib", rel_under_lib) {
+                            if let Some(hit) = self.probe_path_with_extensions(&norm, &[".dart"], &[]) {
+                                return vec![hit];
+                            }
+                        }
+                    }
+                    return Vec::new();
+                }
+                if let Some(joined) = join_and_normalize_within_root(from_dir, &clean) {
+                    if let Some(hit) = self.probe_path_with_extensions(&joined, &[".dart"], &[]) {
+                        return vec![hit];
+                    }
+                }
+                Vec::new()
+            }
+            Language::Ruby => {
+                let mut roots = vec![from_dir.to_string()];
+                if !clean.starts_with("./") && !clean.starts_with("../") {
+                    roots.push("lib".to_string());
+                    roots.push(String::new());
+                }
+                for base in roots {
+                    if let Some(joined) = join_and_normalize_within_root(&base, &clean) {
+                        if let Some(hit) = self.probe_path_with_extensions(&joined, &[".rb"], &[]) {
+                            return vec![hit];
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Language::Lua => {
+                // `dofile("a/b.lua")` vs `require("a.b")`
+                let path_form = if clean.ends_with(".lua") || clean.contains('/') {
+                    clean.clone()
+                } else {
+                    clean.replace('.', "/")
+                };
+                for base in &[from_dir, "", "lua", "src"] {
+                    if let Some(joined) = join_and_normalize_within_root(base, &path_form) {
+                        if let Some(hit) =
+                            self.probe_path_with_extensions(&joined, &[".lua"], &["init.lua"])
+                        {
+                            return vec![hit];
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Language::C | Language::Cpp | Language::ObjC => {
+                for base in &[from_dir, "", "include", "src"] {
+                    if let Some(joined) = join_and_normalize_within_root(base, &clean) {
+                        if self.file_set.contains(&joined) {
+                            return vec![joined];
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Language::Protobuf => {
+                for base in &[from_dir, "", "proto", "protos"] {
+                    if let Some(joined) = join_and_normalize_within_root(base, &clean) {
+                        if self.file_set.contains(&joined) {
+                            return vec![joined];
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Language::Zig => {
+                if !clean.ends_with(".zig") && !clean.contains('/') {
+                    // Builtin or package import like `@import("std")`
+                    return Vec::new();
+                }
+                if let Some(joined) = join_and_normalize_within_root(from_dir, &clean) {
+                    if self.file_set.contains(&joined) {
+                        return vec![joined];
+                    }
+                }
+                Vec::new()
+            }
+            _ => self
+                .resolve_generic_relative(from_file, &clean)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    fn resolve_namespace_import(&self, language: Language, raw_ns: &str) -> Vec<String> {
+        let clean = raw_ns.trim();
+        if clean.is_empty() {
+            return Vec::new();
+        }
+
+        match language {
+            Language::Java | Language::Kotlin | Language::Scala => {
+                let exts = &[".java", ".kt", ".kts", ".scala", ".sc"];
+                if let Some(pkg) = clean.strip_suffix(".*") {
+                    let dir_suffix = pkg.replace('.', "/");
+                    return self.files_in_matching_dir(&dir_suffix, exts);
+                }
+                let path_suffix = clean.replace('.', "/");
+                let direct = self.files_matching_suffix(&path_suffix, exts);
+                if !direct.is_empty() {
+                    return direct;
+                }
+                // Static member import: `com.example.Utils.helper` -> `com/example/Utils.java`
+                if let Some((parent, _)) = path_suffix.rsplit_once('/') {
+                    return self.files_matching_suffix(parent, exts);
+                }
+                Vec::new()
+            }
+            Language::Php => {
+                let path_suffix = clean.trim_start_matches('\\').replace('\\', "/");
+                let direct = self.files_matching_suffix(&path_suffix, &[".php"]);
+                if !direct.is_empty() {
+                    return direct;
+                }
+                // PSR-4 often omits top vendor prefix (`App\Services\Auth` -> `src/Services/Auth.php`)
+                if let Some((_, rest)) = path_suffix.split_once('/') {
+                    return self.files_matching_suffix(rest, &[".php"]);
+                }
+                Vec::new()
+            }
+            Language::CSharp => {
+                let dir_suffix = clean.replace('.', "/");
+                let by_file = self.files_matching_suffix(&dir_suffix, &[".cs"]);
+                if !by_file.is_empty() {
+                    return by_file;
+                }
+                let by_dir = self.files_in_matching_dir(&dir_suffix, &[".cs"]);
+                if !by_dir.is_empty() {
+                    return by_dir;
+                }
+                if let Some((_, rest)) = dir_suffix.split_once('/') {
+                    return self.files_in_matching_dir(rest, &[".cs"]);
+                }
+                Vec::new()
+            }
+            Language::Elixir => {
+                let snake_segs: Vec<String> = clean.split('.').map(camel_to_snake).collect();
+                let full_suffix = snake_segs.join("/");
+                let direct = self.files_matching_suffix(&full_suffix, &[".ex", ".exs"]);
+                if !direct.is_empty() {
+                    return direct;
+                }
+                if snake_segs.len() >= 2 {
+                    let tail = snake_segs[1..].join("/");
+                    return self.files_matching_suffix(&tail, &[".ex", ".exs"]);
+                }
+                Vec::new()
+            }
+            Language::Swift => {
+                let dir_suffix = clean.replace('.', "/");
+                self.files_in_matching_dir(&dir_suffix, &[".swift"])
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn files_matching_suffix(&self, rel_suffix: &str, exts: &[&str]) -> Vec<String> {
+        if rel_suffix.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for path in &self.file_set {
+            for ext in exts {
+                if let Some(stem) = path.strip_suffix(ext) {
+                    if stem == rel_suffix || stem.ends_with(&format!("/{rel_suffix}")) {
+                        hits.push(path.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    fn files_in_matching_dir(&self, dir_suffix: &str, exts: &[&str]) -> Vec<String> {
+        if dir_suffix.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for path in &self.file_set {
+            if !exts.iter().any(|e| path.ends_with(e)) {
+                continue;
+            }
+            let (dir, _) = split_parent_and_name(path);
+            if dir == dir_suffix || dir.ends_with(&format!("/{dir_suffix}")) {
+                hits.push(path.clone());
+            }
+        }
+        hits
     }
 
     fn resolve_generic_relative(&self, from_file: &str, raw_spec: &str) -> Option<String> {
@@ -664,6 +910,25 @@ fn split_parent_and_name(rel_path: &str) -> (&str, &str) {
         Some(idx) => (&rel_path[..idx], &rel_path[idx + 1..]),
         None => ("", rel_path),
     }
+}
+
+fn camel_to_snake(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let bytes = s.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b.is_ascii_uppercase() {
+            let prev_lower_or_digit =
+                idx > 0 && (bytes[idx - 1].is_ascii_lowercase() || bytes[idx - 1].is_ascii_digit());
+            let next_lower = idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_lowercase();
+            if idx > 0 && (prev_lower_or_digit || (bytes[idx - 1].is_ascii_uppercase() && next_lower)) {
+                out.push('_');
+            }
+            out.push((b as char).to_ascii_lowercase());
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
 }
 
 fn step_up_dirs(dir: &str, count: usize) -> Option<String> {

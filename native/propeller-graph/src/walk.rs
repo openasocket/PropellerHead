@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -247,6 +248,17 @@ pub struct WalkResult {
     pub root: PathBuf,
     pub files: Vec<DiscoveredFile>,
     pub stats: WalkStats,
+}
+
+impl WalkResult {
+    /// Deterministic sorted per-language node counts (`language_id -> file_count`).
+    pub fn language_counts(&self) -> BTreeMap<String, usize> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for f in &self.files {
+            *counts.entry(f.language.as_str().to_string()).or_insert(0) += 1;
+        }
+        counts
+    }
 }
 
 /// Resolve a path to an absolute lexical path without calling `canonicalize()` (preserving symlinks

@@ -282,9 +282,9 @@ pub fn strip_comments_and_strings(src: &str, style: CommentStyle) -> StrippedSou
             }
         }
 
-        // Python triple-quoted strings: `'''...'''` and `"""..."""`
-        if style == CommentStyle::Python
-            && (b == b'\'' || b == b'"')
+        // Triple-quoted strings: `'''...'''` / `"""..."""` (Python) and `"""..."""` (CStyle, Hash)
+        if ((style == CommentStyle::Python && (b == b'\'' || b == b'"'))
+            || (matches!(style, CommentStyle::CStyle | CommentStyle::Hash) && b == b'"'))
             && i + 2 < len
             && bytes[i + 1] == b
             && bytes[i + 2] == b
@@ -802,4 +802,83 @@ pub fn collect_identifier_references(
     }
 
     refs.into_iter().collect()
+}
+
+/// Lightweight token over comment- and string-masked source code.
+#[derive(Debug, Clone, Copy)]
+pub struct Token<'a> {
+    pub text: &'a str,
+    pub start: usize,
+}
+
+/// Tokenize a [`StrippedSource`] into identifiers, exact masked string spans, `\n` markers,
+/// and single-character punctuation. Uses `stripped.literal_at` so multi-line strings never
+/// desynchronize token boundaries.
+pub fn lex_tokens<'a>(stripped: &'a StrippedSource) -> Vec<Token<'a>> {
+    let masked = &stripped.masked;
+    let bytes = masked.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            out.push(Token {
+                text: &masked[i..i + 1],
+                start: i,
+            });
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if let Some(lit) = stripped.literal_at(i) {
+            let end = lit.end.min(len);
+            out.push(Token {
+                text: &masked[i..end],
+                start: i,
+            });
+            i = end.max(i + 1);
+            continue;
+        }
+        if is_ident_start_byte(b) {
+            let start = i;
+            i += 1;
+            while i < len && is_ident_continue_byte(bytes[i]) {
+                i += 1;
+            }
+            out.push(Token {
+                text: &masked[start..i],
+                start,
+            });
+            continue;
+        }
+        let start = i;
+        let ch_len = masked[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        i += ch_len;
+        out.push(Token {
+            text: &masked[start..i],
+            start,
+        });
+    }
+
+    out
+}
+
+/// Returns `true` if `s` is a valid ASCII identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+pub fn is_plain_ident(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Returns `true` if a token represents a string literal placeholder (`"..."`, `'...'`, or `` `...` ``).
+pub fn is_string_tok(s: &str) -> bool {
+    s.starts_with('"') || s.starts_with('\'') || s.starts_with('`')
 }
