@@ -135,9 +135,7 @@ impl LocalResolver {
         match &spec.kind {
             ImportKind::JsModule => {
                 if let Some(hit) = self.resolve_js_like(from_file, &spec.raw) {
-                    if hit != from_file {
-                        targets.insert(hit);
-                    }
+                    targets.insert(hit);
                 }
             }
             ImportKind::RustMod { custom_path } => {

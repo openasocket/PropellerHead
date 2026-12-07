@@ -98,6 +98,26 @@ impl SymbolKind {
             SymbolKind::Resource => "resource",
         }
     }
+
+    pub fn from_id(id: &str) -> Option<SymbolKind> {
+        match id {
+            "function" => Some(SymbolKind::Function),
+            "class" => Some(SymbolKind::Class),
+            "struct" => Some(SymbolKind::Struct),
+            "enum" => Some(SymbolKind::Enum),
+            "interface" => Some(SymbolKind::Interface),
+            "trait" => Some(SymbolKind::Trait),
+            "type" => Some(SymbolKind::Type),
+            "const" => Some(SymbolKind::Const),
+            "module" => Some(SymbolKind::Module),
+            "impl" => Some(SymbolKind::Impl),
+            "package" => Some(SymbolKind::Package),
+            "service" => Some(SymbolKind::Service),
+            "message" => Some(SymbolKind::Message),
+            "resource" => Some(SymbolKind::Resource),
+            _ => None,
+        }
+    }
 }
 
 /// A top-level or structural symbol definition inside a source file.
