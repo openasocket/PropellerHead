@@ -41,3 +41,33 @@ jobs:
 
       - name: Package allowlist dry-run check
         run: npm pack --dry-run
+
+  rust-graph:
+    name: Rust Graph (ubuntu-latest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run propeller-graph Rust tests
+        run: cargo test --manifest-path native/propeller-graph/Cargo.toml
+
+      - name: Build propeller-graph release binary
+        run: cargo build --release --manifest-path native/propeller-graph/Cargo.toml
+
+      - name: Enforce release binary size <= 3 MB
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="native/propeller-graph/target/release/propeller-graph"
+          test -f "$BIN"
+          SIZE="$(wc -c < "$BIN" | tr -d '[:space:]')"
+          echo "Binary: $BIN ($SIZE bytes)"
+          if [ "$SIZE" -le 0 ] || [ "$SIZE" -gt 3145728 ]; then
+            echo "::error::Binary size $SIZE bytes is outside allowed range (1..3145728)"
+            exit 1
+          fi

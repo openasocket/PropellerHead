@@ -992,6 +992,30 @@ test('Class 8: crew-persona.json, INSTALL.md, .github/workflows/ci.yml, and pack
   const ciYml = fs.readFileSync(ciPath, 'utf8');
   assert.match(ciYml, /permissions:\s*\n\s*contents:\s*read/);
   assert.strictEqual(/:\s*write\b|write-all/i.test(ciYml), false, 'ci.yml must not declare write permissions');
+  assert.match(ciYml, /\n\s{2}rust-graph:/, 'ci.yml must declare rust-graph job');
+  assert.ok(ciYml.includes('cargo test --manifest-path native/propeller-graph/Cargo.toml'), 'ci.yml rust-graph must run cargo test');
+  assert.ok(ciYml.includes('cargo build --release --manifest-path native/propeller-graph/Cargo.toml'), 'ci.yml rust-graph must build release binary');
+  assert.ok(ciYml.includes('3145728'), 'ci.yml rust-graph must enforce <= 3 MB binary size limit');
+
+  const releaseGraphPath = path.join(ROOT, '.github', 'workflows', 'release-graph.yml');
+  assert.strictEqual(fs.existsSync(releaseGraphPath), true, '.github/workflows/release-graph.yml must exist');
+  const releaseYml = fs.readFileSync(releaseGraphPath, 'utf8');
+  assert.match(releaseYml, /tags:\s*\n\s*-\s*['"]?v\*['"]?/, 'release-graph.yml must trigger on v* tags');
+  assert.ok(releaseYml.includes('workflow_dispatch'), 'release-graph.yml must support workflow_dispatch');
+  assert.match(releaseYml, /permissions:\s*\n\s+contents:\s*write/, 'release-graph.yml must declare contents: write');
+  assert.strictEqual(/(?:packages|actions|issues|pull-requests|id-token|security-events|deployments|pages|statuses|checks):\s*write|write-all/i.test(releaseYml), false, 'release-graph.yml must not declare permissions beyond contents: write');
+  for (const target of [
+    'aarch64-apple-darwin',
+    'x86_64-apple-darwin',
+    'x86_64-unknown-linux-gnu',
+    'aarch64-unknown-linux-gnu',
+    'x86_64-pc-windows-msvc',
+  ]) {
+    assert.ok(releaseYml.includes(target), `release-graph.yml missing target ${target}`);
+  }
+  assert.ok(releaseYml.includes('3145728'), 'release-graph.yml must enforce <= 3 MB binary size limit');
+  assert.ok(releaseYml.includes('SHA256SUMS.txt'), 'release-graph.yml must generate SHA256SUMS.txt');
+  assert.ok(releaseYml.includes("startsWith(github.ref, 'refs/tags/v')"), 'release-graph.yml must gate GitHub Release upload to v* tags');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json must declare a non-empty files allowlist');
