@@ -23,6 +23,8 @@ const {
   runSafeCli,
 } = require('../engine/compact');
 const {
+  DEFAULT_GRAPH_REL,
+  loadCodeGraph,
   buildGraphModel,
   findCircularDependencies,
   computeModuleMetrics,
@@ -161,10 +163,10 @@ test('Tarjan SCC cycles, self-loops, and pure-Node static fallback with comment 
   );
 });
 
-test('rustygraphify graph.json ingestion, fan-in/fan-out hotspots, Martin instability I = Ce/(Ca+Ce), and communities', (t) => {
+test('propeller-graph graph.json ingestion (loadCodeGraph), fan-in/fan-out hotspots, Martin instability I = Ce/(Ca+Ce), and communities', (t) => {
   const tmp = makeTmpDir(t);
   writeFiles(tmp, {
-    'rustygraphify-out/graph.json': JSON.stringify({
+    '.propellerhead-graph/graph.json': JSON.stringify({
       nodes: [
         { id: 'v2:app/entry.js::main', source_file: 'app/entry.js' },
         { id: 'v2:svc/mid.js::run', source_file: 'svc/mid.js' },
@@ -193,12 +195,17 @@ test('rustygraphify graph.json ingestion, fan-in/fan-out hotspots, Martin instab
     }),
   });
 
+  const loaded = loadCodeGraph(path.join(tmp, DEFAULT_GRAPH_REL), tmp);
+  assert.strictEqual(loaded.source, 'propeller-graph');
+  assert.strictEqual(loaded.crossFileEdgeCount, 5);
+  assert.strictEqual(require('../engine/arch-audit').loadRustyGraphifyGraph, undefined);
+
   const audit = auditArchitecture({
     rootDir: tmp,
     disableCliAnalyzers: true,
   });
 
-  assert.deepStrictEqual(audit.rawReport.sources, ['rustygraphify']);
+  assert.deepStrictEqual(audit.rawReport.sources, ['propeller-graph']);
   const byFile = new Map(audit.rawReport.hotspots.map((h) => [h.file, h]));
 
   assert.deepStrictEqual(byFile.get('lib/core.js'), {
@@ -494,7 +501,7 @@ test('<= 8192 UTF-8 byte cap, secret censoring, and atomic --out overflow artifa
     });
   }
   writeFiles(tmp, {
-    'rustygraphify-out/graph.json': JSON.stringify({ nodes, edges }),
+    '.propellerhead-graph/graph.json': JSON.stringify({ nodes, edges }),
   });
 
   const cliRes = runArchAuditCli([
@@ -541,8 +548,8 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, and oversized file r
     'secret.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
     'out-target.json': '{"untouched":true}\n',
   });
-  fs.mkdirSync(path.join(tmp, 'rustygraphify-out'), { recursive: true });
-  fs.symlinkSync(path.join(outside, 'secret.json'), path.join(tmp, 'rustygraphify-out', 'graph.json'));
+  fs.mkdirSync(path.join(tmp, '.propellerhead-graph'), { recursive: true });
+  fs.symlinkSync(path.join(outside, 'secret.json'), path.join(tmp, '.propellerhead-graph', 'graph.json'));
 
   // 1. Symlinked graph.json rejected
   assert.throws(
@@ -555,7 +562,7 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, and oversized file r
 
   // 2. Symlink ancestor directory rejected
   const tmpAnc = makeTmpDir(t, 'ph-anc-');
-  fs.symlinkSync(outside, path.join(tmpAnc, 'rustygraphify-out'));
+  fs.symlinkSync(outside, path.join(tmpAnc, '.propellerhead-graph'));
   // Ensure secret file is named graph.json inside symlinked dir
   writeFiles(outside, { 'graph.json': JSON.stringify({ nodes: [], edges: [] }) });
   assert.throws(
@@ -598,7 +605,7 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, and oversized file r
   // 5. Oversized graph.json & oversized --layers rejected, plus zero-edge graph static fallback
   const tmpBig = makeTmpDir(t, 'ph-big-');
   writeFiles(tmpBig, {
-    'rustygraphify-out/graph.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
+    '.propellerhead-graph/graph.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
     'src/a.js': "const b = require('./b');\nmodule.exports = b;\n",
     'src/b.js': 'module.exports = 1;\n',
   });
@@ -720,7 +727,12 @@ test('Chrome/CDP launch guard enforces --use-mock-keychain and --password-store=
 });
 
 test('engine modules contain zero Math.random() or shell: true patterns', () => {
-  for (const rel of ['engine/compact.js', 'engine/arch-audit.js', 'engine/slice-verify.js']) {
+  for (const rel of [
+    'engine/compact.js',
+    'engine/arch-audit.js',
+    'engine/slice-verify.js',
+    'engine/graph-query.js',
+  ]) {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.strictEqual(/\bMath\.random\s*\(/.test(src), false, `${rel} must not use Math.random()`);
     assert.strictEqual(/shell\s*:\s*true/.test(src), false, `${rel} must not enable shell: true`);

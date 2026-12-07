@@ -745,3 +745,59 @@ test('remediation regressions: 64-char slug termination, wide-wave FlashMob atom
   assert.strictEqual(badHostFail.status, 1);
   assert.strictEqual(JSON.parse(badHostFail.stderr).ok, false);
 });
+
+test('.propellerhead-graph/graph.json ingestion via loadCodeGraph and symlink refusal in slice-verify', (t) => {
+  const tmp = makeTmpDir(t, 'ph-sv-graph-');
+  writeFiles(tmp, {
+    '.propellerhead-graph/graph.json': JSON.stringify({
+      nodes: [
+        { id: 'src/alpha.js', file: 'src/alpha.js' },
+        { id: 'src/beta.js', file: 'src/beta.js' },
+      ],
+      edges: [
+        { from: 'src/alpha.js', to: 'src/beta.js', relation: 'imports', weight: 1 },
+      ],
+    }),
+    '.propellerhead.json': JSON.stringify({
+      dagSlices: [
+        makeValidSlice('S-ALPHA', { filesInScope: ['src/alpha.js'] }),
+        makeValidSlice('S-BETA', { filesInScope: ['src/beta.js'] }),
+      ],
+    }),
+  });
+
+  const res = verifySlices({
+    rootDir: tmp,
+    gitCoupling: false,
+    disableCliAnalyzers: true,
+  });
+  assert.strictEqual(res.rawReport.summary.passed, true);
+  assert.deepStrictEqual(res.rawReport.gates.coupling.sources, ['propeller-graph']);
+  assert.ok(
+    res.rawReport.gates.coupling.semanticWarnings.some(
+      (w) => w.kind === 'parallel-import-coupling' && w.sliceA === 'S-ALPHA' && w.sliceB === 'S-BETA'
+    ),
+    'expected parallel-import-coupling warning loaded from .propellerhead-graph/graph.json'
+  );
+
+  // Symlinked .propellerhead-graph directory must fail closed
+  const outside = makeTmpDir(t, 'ph-sv-graph-outside-');
+  writeFiles(outside, {
+    'graph.json': JSON.stringify({ nodes: [], edges: [] }),
+  });
+  const tmpSym = makeTmpDir(t, 'ph-sv-graph-sym-');
+  writeFiles(tmpSym, {
+    '.propellerhead.json': JSON.stringify({
+      dagSlices: [makeValidSlice('S1', { filesInScope: ['src/a.js'] })],
+    }),
+  });
+  fs.symlinkSync(outside, path.join(tmpSym, '.propellerhead-graph'));
+
+  assert.throws(
+    () => verifySlices({ rootDir: tmpSym, gitCoupling: false, disableCliAnalyzers: true }),
+    /symlink/i
+  );
+  const symCli = runSliceVerifyCli(['--root', tmpSym, '--no-git-coupling', '--json']);
+  assert.strictEqual(symCli.status, 1);
+  assert.strictEqual(JSON.parse(symCli.stderr).ok, false);
+});
