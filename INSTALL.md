@@ -53,10 +53,10 @@ node scripts/install-all.js --harnesses=pi,opencode
 - **Default behavior:** Duplicate standalone `propellerhead*` directories under `~/.codex/skills/` and `~/.grok/skills/` are **pruned by default** so Codex and Grok do not double-load skills already provided by the installed plugin bundle.
 - `--mirror-skills` — Opt in to explicitly mirroring standalone skill directories into `~/.codex/skills/` and `~/.grok/skills/` alongside the plugin install.
 
-### Tooling Integration (`st` & RustyGraphify)
+### Tooling Integration (`st` & PropellerGraph)
 
 - `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token-savings integration.
-- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph-navigation mode.
+- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure PropellerGraph (`propeller-graph`) graph-navigation mode.
 - **Resolution precedence (`hooks/tooling.js`):**
   1. CLI flag (`--sloptimize` / `--no-sloptimize`, `--graph-nav` / `--no-graph-nav`)
   2. Environment overrides `CREW_SLOPTIMIZE_MODE` / `CREW_GRAPH_NAVIGATION_MODE` (plus `ST_DISABLED=1` forcing `sloptimize=disabled`)
@@ -113,7 +113,7 @@ npm run install:tools -- --category graph
 ```
 
 - **Supported tools (7) by category:**
-  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `rustygraphify`, `ast-grep` (`sg`)
+  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `propeller-graph`, `ast-grep` (`sg`)
   - `rust`: `cargo-modules`, `cargo-bloat`
   - `diagram`: `d2`
 - **CLI flags:** `--check` / `--list` (installed vs. missing status), `--dry-run` (preview install plan without mutating the system), `--category <graph|rust|diagram|all>`, `--tools <id[,id...]>`, `--platform <darwin|linux|win32>` (dry-run target override), `--no-sudo` (skip Linux root package managers and use user-space managers only), `--fail-fast`, `--json`.

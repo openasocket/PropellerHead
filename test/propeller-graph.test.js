@@ -576,18 +576,19 @@ test('fail-closed symlink and traversal rejection on .propellerhead-graph, --roo
   );
 });
 
-test('engine/ contains zero rustygraphify references, zero Math.random(), and zero shell: true', () => {
+test('engine/ contains zero legacy private graph-tool references, zero Math.random(), and zero shell: true', () => {
   const engineDir = path.join(ROOT, 'engine');
   const files = collectFilesRecursive(engineDir);
   assert.ok(files.length > 0, 'expected files under engine/');
+  const legacyPrivateToolRe = new RegExp(['rusty', 'graphify'].join(''), 'i');
 
   for (const absPath of files) {
     const rel = path.relative(ROOT, absPath).replace(/\\/g, '/');
     const content = fs.readFileSync(absPath, 'utf8');
     assert.strictEqual(
-      /rustygraphify/i.test(content),
+      legacyPrivateToolRe.test(content),
       false,
-      `${rel} must contain zero rustygraphify references`
+      `${rel} must contain zero legacy private graph-tool references`
     );
     if (rel.endsWith('.js')) {
       assert.strictEqual(/\bMath\.random\s*\(/.test(content), false, `${rel} must not use Math.random()`);

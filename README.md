@@ -136,7 +136,7 @@ Every forward slice carries all **6 mandatory brief fields** so spawned workers 
 - **Grounded Candor (Anti-Sycophancy):** No filler praise or compliment sandwiches; verifiable evidence only; states unknowns plainly; enforces gates first and never flips under social pressure without new facts or `DECISIONS.md`.
 - **On-Demand SlopTimize (`st`) & Graph Navigation (`hooks/tooling.js`):**
   - *SlopTimize (`st`):* Checks `ST_DISABLED!=1`, `CREW_SLOPTIMIZE_MODE!=disabled`, and `command -v st` before prefixing commands with `st` and lazy-loading `sloptimize.md` (`$CREW_SLOPTIMIZE_PROMPT` or `executiveModel.sloptimizePromptPath` in `$CREW_CONFIG_DIR/registry.json`); otherwise runs ordinary commands with zero `st` prefixing.
-  - *Graph Navigation:* Skips unconfigured repos, single-file edits, grep lookups, and non-code files; for cross-file flows, checks `CREW_GRAPH_NAVIGATION_MODE!=disabled`, `command -v st rustygraphify`, and `test -f rustygraphify-out/graph.json` or `st graph stats` before lazy-loading `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath`), else skips cleanly.
+  - *Graph Navigation:* Skips unconfigured repos, single-file edits, grep lookups, and non-code files; for cross-file flows, checks `CREW_GRAPH_NAVIGATION_MODE!=disabled`, `command -v st propeller-graph`, and `test -f .propellerhead-graph/graph.json` or `st graph stats` before lazy-loading `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath`), else skips cleanly.
 
 > [!IMPORTANT]
 > **Never patch a symptom. Never let parallel agents collide on the same file.** Every reply from PropellerHead ends with the **Causal chain / DAG**, the **Symptom traps rejected**, and the **Invariant required**.
@@ -176,7 +176,7 @@ All `engine/` CLIs load **strictly on demand** (zero standby token cost) and sha
 
 | CLI | Purpose & Key Flags |
 | :--- | :--- |
-| [`engine/arch-audit.js`](engine/arch-audit.js) (`npm run arch:audit`) | Tarjan SCC cycles, fan-in/fan-out hotspots & Martin instability, `.neckbeard.json` layer checks, `.propellerhead.json` slice coupling, and `--git-coupling` temporal co-change & `churn * fanIn` fragility (`rustygraphify-out/graph.json`, optional analyzers, pure-Node static fallback). |
+| [`engine/arch-audit.js`](engine/arch-audit.js) (`npm run arch:audit`) | Tarjan SCC cycles, fan-in/fan-out hotspots & Martin instability, `.neckbeard.json` layer checks, `.propellerhead.json` slice coupling, and `--git-coupling` temporal co-change & `churn * fanIn` fragility (`.propellerhead-graph/graph.json`, optional analyzers, pure-Node static fallback). |
 | [`engine/slice-verify.js`](engine/slice-verify.js) (`npm run slice:verify`) | Validates 6-field brief completeness, `.rainmaker.json` cutline, `CREW_PORT_BASE`/`CREW_DB_PATH`/`CREW_TMP_DIR` parallel worktree-isolation linting, `INV-LLM-07` bounds, and `--emit-flashmob` plan export. |
 | [`engine/diagram-lint.js`](engine/diagram-lint.js) | Deterministic Mermaid & D2 syntax validator, Markdown fenced-block extractor, and optional shell-free `d2` CLI checker (`--no-cli`). |
 | [`engine/postmortem-corpus.js`](engine/postmortem-corpus.js) | Queries SHA-256-verified offline failure datasets under `$CREW_CONFIG_DIR/datasets/` (`postmortems-danluu`, `k8s-cloud-outages`) with `--enclave` air-gapped isolation and compact built-in 9-class fallback (`builtin-propellerhead-v1`). |

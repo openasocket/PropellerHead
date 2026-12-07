@@ -99,7 +99,7 @@ PropellerHead/
 │   ├── ensemble.js                     # 13-persona roster, Layer 2 detectHarness(), dynamic N-persona drop-in registry, lazy leader index
 │   ├── decomp.js                       # .propellerhead.json store, DAG/6-field validator, causal-chain sanitizer, blast radius, VIBES TRACE reader
 │   ├── memory.js                       # Unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning Gate, GRPO & Inspector
-│   ├── tooling.js                      # Tri-state SlopTimize (st) & RustyGraphify policy resolver, persister & worktree probe
+│   ├── tooling.js                      # Tri-state SlopTimize (st) & PropellerGraph policy resolver, persister & worktree probe
 │   ├── guard.js                        # Fail-closed PreToolUse guard (VIBES .ai-audit/**, .crew.json, sibling stores, memory, secrets, unsafe shell/code)
 │   ├── prompt.js                       # UserPromptSubmit: /propellerhead, /danny, /dani, /decomp, /crew, slice, invariant, persona, share, gain, memory
 │   ├── session-start.js                # Injects rules, .propellerhead.json context, VIBES TRACE, memory digest & tooling policy (or standby 0 bytes)
@@ -168,7 +168,7 @@ PropellerHead/
 - Enforces **Hard Compliance Compartment Wall** (`enclaves/<enclave-id>/` for `cmmc`, `finsec`, `hipaa`), **Anti-Memory-Poisoning Gate** (blocks `<untrusted_*_data>` and `trustTier: "untrusted"` on `preferences`/`learned-skills`), 30-day anti-rut confidence decay, `< 4096B` LF-only JSONL envelopes, and human inspector commands (`inspect`, `pin`, `unpin`, `edit`, `forget`, `reset`).
 
 ### 3.6 Tooling Policy (`hooks/tooling.js`)
-- Tri-state policy resolution (`auto|enabled|disabled`) for SlopTimize (`st`) and RustyGraphify graph navigation: CLI flag > `CREW_SLOPTIMIZE_MODE` / `CREW_GRAPH_NAVIGATION_MODE` (plus `ST_DISABLED=1`) > `$CREW_CONFIG_DIR/registry.json` > `$XDG_CONFIG_HOME/propellerhead/config.json` > `auto`.
+- Tri-state policy resolution (`auto|enabled|disabled`) for SlopTimize (`st`) and PropellerGraph (`propeller-graph`) graph navigation: CLI flag > `CREW_SLOPTIMIZE_MODE` / `CREW_GRAPH_NAVIGATION_MODE` (plus `ST_DISABLED=1`) > `$CREW_CONFIG_DIR/registry.json` > `$XDG_CONFIG_HOME/propellerhead/config.json` > `auto`.
 - Validates binaries/worktree graph readiness before lazy-loading `$CREW_SLOPTIMIZE_PROMPT` / `$CREW_GRAPH_NAVIGATION_PROMPT`; skips cleanly with zero `st` prefixing when disabled or unavailable.
 
 ### 3.7 Fail-Closed Guards (`hooks/guard.js`) & Cursor Adapter (`hooks/cursor-adapter.js`)
@@ -182,14 +182,14 @@ PropellerHead/
 ### 3.9 On-Demand Analysis Engine, Tooling Discovery, Offline Datasets & Observability Fencing
 - **`engine/compact.js`:** Deterministic `<= 8 KiB` (`8192` UTF-8 bytes) JSON compaction with progressive list truncation and `{ truncated, omitted, fullReportPath }`, atomic `writeAtomicNoFollow` overflow artifacts under `.local/` or `--out`, `scrubChildEnv` + `runSafeCli` (`shell: false`, strict `argv` arrays), and Chrome/CDP launch validation requiring `--use-mock-keychain` and `--password-store=basic`.
 - **On-Demand `engine/` CLIs:**
-  - `engine/arch-audit.js`: consumes `rustygraphify-out/graph.json`, optional shell-free CLI analyzers, bounded `--git-coupling` history, and pure-Node static fallback for Tarjan SCCs, fan-in/fan-out instability, layer violations, and slice coupling.
+  - `engine/arch-audit.js`: consumes `.propellerhead-graph/graph.json`, optional shell-free CLI analyzers, bounded `--git-coupling` history, and pure-Node static fallback for Tarjan SCCs, fan-in/fan-out instability, layer violations, and slice coupling.
   - `engine/slice-verify.js`: composes `validateDagSlices`, `.rainmaker.json` cutline checks, parallel worktree-isolation linting (`CREW_PORT_BASE`, `CREW_DB_PATH`, `CREW_TMP_DIR`), `INV-LLM-07` bounds, and `--emit-flashmob` schema export.
   - `engine/diagram-lint.js`: validates Mermaid and D2 syntax, extracts Markdown fenced blocks, and supports optional shell-free `d2` CLI checks (`--no-cli`).
   - `engine/postmortem-corpus.js`: queries SHA-256-verified offline datasets under `$CREW_CONFIG_DIR/datasets/` (`postmortems-danluu`, `k8s-cloud-outages`) with `O_NOFOLLOW` containment, `--enclave` air-gapped mode, and compact built-in 9-class fallback (`builtin-propellerhead-v1`).
   - `engine/variant-scan.js`: executes `ast-grep` (`sg`) via `runSafeCli` or pure-Node fallback for sibling-variant sweeps, `.neckbeard.json` flow scoping, and `--symptom-traps` static checks.
   - `engine/observability-mcp.js`: serves read-only `sentry`, `otel`, and `loki` MCP recipes (`list`, `recipe`, `validate`, `fence`), enforces **`INV-16` env-var-only auth** and fail-closed `--enclave` denial, wraps external payloads in `<untrusted_external_human_data source="...">` (`<= 8 KiB` default / `16 KiB` hard cap), and extracts $T_0 \rightarrow \text{divergence} \rightarrow \text{symptom}$ timeline hints.
 - **`scripts/install-tools.js` & `crew-persona.json` `"tooling"` Discovery:**
-  - `scripts/install-tools.js` provides strictly opt-in installation of 7 local tools (`dependency-cruiser`, `madge`, `rustygraphify`, `ast-grep`, `cargo-modules`, `cargo-bloat`, `d2`) with `--check`, `--dry-run`, `--category`, `--no-sudo`, and `--json` using `shell: false`, scrubbed child env, and zero `curl | sh` / `wget | sh`.
+  - `scripts/install-tools.js` provides strictly opt-in installation of 7 local tools (`dependency-cruiser`, `madge`, `propeller-graph`, `ast-grep`, `cargo-modules`, `cargo-bloat`, `d2`) with `--check`, `--dry-run`, `--category`, `--no-sudo`, `--enclave`, and `--json` using `shell: false`, scrubbed child env, SHA-256 verification, and zero `curl | sh` / `wget | sh`.
   - `crew-persona.json` declares relative repo-contained `"tooling"` metadata (`engine/arch-audit.js`, `scripts/install-tools.js`, `datasets`, `foundryBuiltins`); `scripts/install-all.js` validates paths fail-closed, strips `"tooling"` alongside `"installerTargets"` in `registerCrewPresence()`, and syncs `engine/` in both `SYNC_ITEMS` and `scripts/cursor-sync.js`.
 - **Context-Budget Guardrail (`INV-08`):** Branch skills wire minimal 4-line on-demand CLI pointers while keeping all `skills/*/SKILL.md` single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, `allow_implicit_invocation: false`, `skills/`/`agents/`/`rules/`/`AGENTS.md` files `<= 24 KiB` with zero inline datasets, standby hooks at `0` bytes, and all 6 default `engine/` CLI JSON outputs `<= 8192` UTF-8 bytes.
 

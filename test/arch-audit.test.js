@@ -198,7 +198,8 @@ test('propeller-graph graph.json ingestion (loadCodeGraph), fan-in/fan-out hotsp
   const loaded = loadCodeGraph(path.join(tmp, DEFAULT_GRAPH_REL), tmp);
   assert.strictEqual(loaded.source, 'propeller-graph');
   assert.strictEqual(loaded.crossFileEdgeCount, 5);
-  assert.strictEqual(require('../engine/arch-audit').loadRustyGraphifyGraph, undefined);
+  const legacyLoaderExport = ['load', 'Rusty', 'Graphify', 'Graph'].join('');
+  assert.strictEqual(require('../engine/arch-audit')[legacyLoaderExport], undefined);
 
   const audit = auditArchitecture({
     rootDir: tmp,

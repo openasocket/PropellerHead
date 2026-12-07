@@ -2,10 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const zlib = require('zlib');
+const { execFileSync, spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const INSTALL_TOOLS_PATH = path.join(ROOT, 'scripts', 'install-tools.js');
@@ -20,6 +22,15 @@ const {
   ALLOWED_WIN_PATHEXT,
   SCRUBBED_ENV_KEYS,
   EXTRA_PM_SCRUB_KEYS,
+  resolvePropellerGraphInstallDir,
+  getReleaseAssetForPlatform,
+  parseSha256Sums,
+  verifyBinarySha256,
+  placePropellerGraphBinary,
+  installPropellerGraphFromCargo,
+  installPropellerGraphFromRelease,
+  fetchHttpsBufferAsync,
+  fetchHttpsBufferSync,
   filterWindowsPathext,
   scrubChildEnv,
   findExecutable,
@@ -111,9 +122,15 @@ test('--category, --tools, and --no-sudo filtering plus cross-platform recipe re
   assert.deepStrictEqual(selectTargetTools({ categories: ['graph'] }), [
     'dependency-cruiser',
     'madge',
-    'rustygraphify',
+    'propeller-graph',
     'ast-grep',
   ]);
+  assert.strictEqual(TOOL_CATALOG['propeller-graph'].category, 'graph');
+  assert.deepStrictEqual([...TOOL_CATALOG['propeller-graph'].binaries], ['propeller-graph']);
+  assert.strictEqual(
+    TOOL_INSTALL_RECIPES['propeller-graph'].homepage,
+    'https://github.com/openasocket/PropellerHead'
+  );
   assert.deepStrictEqual(selectTargetTools({ categories: ['rust'] }), ['cargo-modules', 'cargo-bloat']);
   assert.deepStrictEqual(selectTargetTools({ categories: ['diagram'] }), ['d2']);
   assert.strictEqual(selectTargetTools({ categories: ['all'] }).length, 7);
@@ -335,20 +352,36 @@ test('POSIX X_OK check, Windows PATHEXT .ps1 exclusion, and Windows .cmd/.bat ->
     null
   );
 
-  const toolFile = path.join(posixBin, 'rustygraphify');
+  const toolFile = path.join(posixBin, 'propeller-graph');
   fs.writeFileSync(toolFile, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
   assert.strictEqual(
-    findExecutable('rustygraphify', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
+    findExecutable('propeller-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
     null
   );
   fs.chmodSync(toolFile, 0o755);
   assert.strictEqual(
-    findExecutable('rustygraphify', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
+    findExecutable('propeller-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
     toolFile
   );
   assert.strictEqual(
-    detectToolBinary('rustygraphify', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
+    detectToolBinary('propeller-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
     toolFile
+  );
+
+  // Also detect propeller-graph in $XDG_CONFIG_HOME/propellerhead/bin when PATH is empty
+  const xdgConfig = path.join(tmp, 'xdg-config');
+  const xdgBinDir = path.join(xdgConfig, 'propellerhead', 'bin');
+  fs.mkdirSync(xdgBinDir, { recursive: true });
+  const xdgToolFile = path.join(xdgBinDir, 'propeller-graph');
+  fs.writeFileSync(xdgToolFile, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.chmodSync(xdgToolFile, 0o755);
+  assert.strictEqual(
+    detectToolBinary(
+      'propeller-graph',
+      { PATH: '', XDG_CONFIG_HOME: xdgConfig },
+      { platform: 'darwin', includeDefaultDirs: false }
+    ),
+    xdgToolFile
   );
 
   // Path traversal / invalid executable names rejected
@@ -435,7 +468,7 @@ test('POSIX X_OK check, Windows PATHEXT .ps1 exclusion, and Windows .cmd/.bat ->
 
   // Relative PATH entries must be ignored (CWD hijack defense) & non-ast-grep sg binary must be rejected
   assert.strictEqual(
-    findExecutable('rustygraphify', { PATH: '.' }, { platform: 'linux', includeDefaultDirs: false }),
+    findExecutable('propeller-graph', { PATH: '.' }, { platform: 'linux', includeDefaultDirs: false }),
     null
   );
   const fakeNonAstGrepSg = path.join(posixBin, 'sg');
@@ -543,4 +576,310 @@ test('Static security scan and packaging invariants across scripts/install-tools
 
   const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
   assert.ok(gitignore.split(/\r?\n/).some((line) => line.trim() === '/.local/'));
+});
+
+function buildTestTarGz(entryName, payloadBuffer) {
+  const header = Buffer.alloc(512, 0);
+  header.write(entryName, 0, Math.min(entryName.length, 100), 'utf8');
+  header.write('0000755\0', 100, 8, 'ascii');
+  header.write('0000000\0', 108, 8, 'ascii');
+  header.write('0000000\0', 116, 8, 'ascii');
+  header.write(`${payloadBuffer.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+  header.write('00000000000\0', 136, 12, 'ascii');
+  header.fill(0x20, 148, 156);
+  header[156] = 0x30; // '0' regular file
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  let checksum = 0;
+  for (let i = 0; i < 512; i += 1) checksum += header[i];
+  header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+
+  const padLen = (512 - (payloadBuffer.length % 512)) % 512;
+  const tarBuf = Buffer.concat([
+    header,
+    payloadBuffer,
+    Buffer.alloc(padLen, 0),
+    Buffer.alloc(1024, 0),
+  ]);
+  return zlib.gzipSync(tarBuf);
+}
+
+test('propeller-graph SHA-256 verification enforces exact match and fails closed on mismatch or malformed sums', (t) => {
+  const tmp = makeTmpDir(t, 'ph-sha256-');
+  const xdgDir = path.join(tmp, 'xdg');
+  fs.mkdirSync(xdgDir, { recursive: true });
+
+  const asset = getReleaseAssetForPlatform('linux', 'x64', { tag: 'v0.2.0' });
+  assert.strictEqual(asset.target, 'x86_64-unknown-linux-gnu');
+  assert.strictEqual(asset.assetName, 'propeller-graph-x86_64-unknown-linux-gnu.tar.gz');
+  assert.strictEqual(
+    asset.downloadUrl,
+    'https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/propeller-graph-x86_64-unknown-linux-gnu.tar.gz'
+  );
+  assert.strictEqual(
+    asset.checksumsUrl,
+    'https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/SHA256SUMS.txt'
+  );
+
+  const winAsset = getReleaseAssetForPlatform('win32', 'x64', { tag: 'v0.2.0' });
+  assert.strictEqual(winAsset.binaryName, 'propeller-graph.exe');
+  assert.strictEqual(winAsset.archiveFormat, 'zip');
+
+  const payload = Buffer.from('#!/bin/sh\necho propeller-graph-ok\n', 'utf8');
+  const archiveBuf = buildTestTarGz('propeller-graph', payload);
+  const goodSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
+  const badSha = `${goodSha[0] === '0' ? '1' : '0'}${goodSha.slice(1)}`;
+  const goodSums = `${goodSha}  ${asset.assetName}\n`;
+  const badSums = `${badSha}  ${asset.assetName}\n`;
+
+  // Pure helper verification
+  assert.strictEqual(parseSha256Sums(goodSums, asset.assetName), goodSha);
+  const okDirect = verifyBinarySha256(archiveBuf, goodSha);
+  assert.strictEqual(okDirect.ok, true);
+  assert.strictEqual(okDirect.sha256, goodSha);
+  assert.strictEqual(okDirect.bytes, archiveBuf.length);
+
+  const okViaSums = verifyBinarySha256(archiveBuf, goodSums, asset.assetName);
+  assert.strictEqual(okViaSums.ok, true);
+  assert.strictEqual(okViaSums.assetName, asset.assetName);
+
+  // Tampered bytes, wrong digest, missing asset, conflicting sums, and empty payload all fail closed
+  const tamperedBuf = Buffer.from(archiveBuf);
+  tamperedBuf[tamperedBuf.length - 1] ^= 0xff;
+  assert.throws(() => verifyBinarySha256(tamperedBuf, goodSums, asset.assetName), /SHA-256 verification failed/);
+  assert.throws(() => verifyBinarySha256(archiveBuf, badSha), /SHA-256 verification failed/);
+  assert.throws(() => verifyBinarySha256(archiveBuf, badSums, asset.assetName), /SHA-256 verification failed/);
+  assert.throws(() => verifyBinarySha256(archiveBuf, `${goodSha}  other-file.tar.gz\n`, asset.assetName), /Missing SHA-256 entry/);
+  assert.throws(
+    () => verifyBinarySha256(archiveBuf, `${goodSha}  ${asset.assetName}\n${badSha}  ${asset.assetName}\n`, asset.assetName),
+    /Conflicting SHA-256 entries/
+  );
+  assert.throws(() => verifyBinarySha256(Buffer.alloc(0), goodSha), /empty binary payload/i);
+
+  // End-to-end release install fails closed on mismatch and leaves destination untouched
+  const failXdg = path.join(tmp, 'xdg-mismatch');
+  assert.throws(
+    () =>
+      installPropellerGraphFromRelease({
+        platform: 'linux',
+        arch: 'x64',
+        tag: 'v0.2.0',
+        env: { XDG_CONFIG_HOME: failXdg, PATH: '' },
+        fetchBufferFn: (url) => (url.endsWith('SHA256SUMS.txt') ? Buffer.from(badSums, 'utf8') : archiveBuf),
+      }),
+    /SHA-256 verification failed/
+  );
+  assert.strictEqual(
+    fs.existsSync(path.join(failXdg, 'propellerhead', 'bin', 'propeller-graph')),
+    false,
+    'SHA-256 mismatch must never place binary'
+  );
+
+  // End-to-end release install succeeds when SHA-256 matches and places executable 0755 atomically
+  const res = installPropellerGraphFromRelease({
+    platform: 'linux',
+    arch: 'x64',
+    tag: 'v0.2.0',
+    env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+    fetchBufferFn: (url) => (url.endsWith('SHA256SUMS.txt') ? Buffer.from(goodSums, 'utf8') : archiveBuf),
+  });
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.method, 'github-release');
+  assert.strictEqual(res.sha256, goodSha);
+  const expectedPath = path.join(xdgDir, 'propellerhead', 'bin', 'propeller-graph');
+  assert.strictEqual(res.installedPath, expectedPath);
+  assert.deepStrictEqual(fs.readFileSync(expectedPath), payload);
+  if (process.platform !== 'win32') {
+    const mode = fs.lstatSync(expectedPath).mode & 0o777;
+    assert.strictEqual(mode, 0o755);
+  }
+});
+
+test('--enclave blocks network release downloads fail-closed across helpers, plans, and CLI', async (t) => {
+  const tmp = makeTmpDir(t, 'ph-enclave-');
+  const xdgDir = path.join(tmp, 'xdg');
+  fs.mkdirSync(xdgDir, { recursive: true });
+
+  assert.strictEqual(parseCliArgs(['--enclave']).enclave, true);
+
+  const resolved = resolveInstallCommand('propeller-graph', {
+    platform: 'linux',
+    arch: 'x64',
+    managers: {},
+    enclave: true,
+  });
+  assert.strictEqual(resolved.enclaveBlocked, true);
+  assert.strictEqual(resolved.manager, null);
+  assert.strictEqual(resolved.binary, null);
+  assert.match(resolved.note, /--enclave/i);
+
+  let fetched = false;
+  assert.throws(
+    () =>
+      installPropellerGraphFromRelease({
+        platform: 'linux',
+        arch: 'x64',
+        enclave: true,
+        env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+        fetchBufferFn: () => {
+          fetched = true;
+          return Buffer.from('nope');
+        },
+      }),
+    /--enclave/i
+  );
+  assert.strictEqual(fetched, false, '--enclave must refuse before any fetchBufferFn call');
+
+  assert.throws(
+    () =>
+      fetchHttpsBufferSync('https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/SHA256SUMS.txt', {
+        enclave: true,
+      }),
+    /--enclave/i
+  );
+  await assert.rejects(
+    () =>
+      fetchHttpsBufferAsync('https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/SHA256SUMS.txt', {
+        enclave: true,
+      }),
+    /--enclave/i
+  );
+
+  const enclavePlan = buildInstallPlan({
+    platform: 'linux',
+    tools: ['propeller-graph'],
+    managers: {},
+    enclave: true,
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+  });
+  const enclaveReport = executeInstallPlan(enclavePlan, {
+    dryRun: false,
+    enclave: true,
+    env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+  });
+  assert.strictEqual(enclaveReport.enclave, true);
+  assert.strictEqual(enclaveReport.summary.failed, 1);
+  assert.strictEqual(enclaveReport.summary.installed, 0);
+  assert.strictEqual(enclaveReport.results[0].status, 'failed');
+  assert.strictEqual(enclaveReport.results[0].ok, false);
+  assert.match(enclaveReport.results[0].error, /--enclave/i);
+
+  // CLI end-to-end --enclave with isolated empty PATH and isolated root/env blocks network download fail-closed
+  const cliEnv = {
+    HOME: tmp,
+    USERPROFILE: tmp,
+    XDG_CONFIG_HOME: xdgDir,
+    PATH: '',
+  };
+  const cliDry = runInstallerCli(['--enclave', '--dry-run', '--json', '--tools', 'propeller-graph'], cliEnv);
+  assert.strictEqual(cliDry.status, 0, cliDry.stderr);
+  const dryParsed = JSON.parse(cliDry.stdout);
+  assert.strictEqual(dryParsed.enclave, true);
+});
+
+test('propeller-graph destination bin directory and target file refuse symlinks fail-closed', (t) => {
+  const tmp = makeTmpDir(t, 'ph-symlink-dest-');
+  const outsideDir = path.join(tmp, 'outside-dir');
+  const outsideFile = path.join(outsideDir, 'sentinel');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(outsideFile, 'untouched', 'utf8');
+
+  // 1. Symlinked destination bin dir: $XDG_CONFIG_HOME/propellerhead/bin -> outsideDir
+  const xdgSymBin = path.join(tmp, 'xdg-sym-bin');
+  fs.mkdirSync(path.join(xdgSymBin, 'propellerhead'), { recursive: true });
+  fs.symlinkSync(outsideDir, path.join(xdgSymBin, 'propellerhead', 'bin'));
+
+  assert.throws(
+    () => resolvePropellerGraphInstallDir({ XDG_CONFIG_HOME: xdgSymBin }),
+    /symlink/i
+  );
+  assert.throws(
+    () => placePropellerGraphBinary(Buffer.from('#!/bin/sh\nexit 0\n'), { XDG_CONFIG_HOME: xdgSymBin }),
+    /symlink/i
+  );
+  let releaseFetched = false;
+  assert.throws(
+    () =>
+      installPropellerGraphFromRelease({
+        platform: 'linux',
+        arch: 'x64',
+        env: { XDG_CONFIG_HOME: xdgSymBin, PATH: '' },
+        fetchBufferFn: () => {
+          releaseFetched = true;
+          return Buffer.from('');
+        },
+      }),
+    /symlink/i
+  );
+  assert.strictEqual(releaseFetched, false, 'Symlinked destination must fail before network fetch');
+  assert.throws(
+    () =>
+      installPropellerGraphFromCargo({
+        platform: 'linux',
+        env: { XDG_CONFIG_HOME: xdgSymBin, PATH: '' },
+      }),
+    /symlink/i
+  );
+
+  // 2. Symlinked ancestor directory: $XDG_CONFIG_HOME/propellerhead -> outsideDir
+  const xdgSymAncestor = path.join(tmp, 'xdg-sym-ancestor');
+  fs.mkdirSync(xdgSymAncestor, { recursive: true });
+  fs.symlinkSync(outsideDir, path.join(xdgSymAncestor, 'propellerhead'));
+  assert.throws(
+    () => resolvePropellerGraphInstallDir({ XDG_CONFIG_HOME: xdgSymAncestor }),
+    /symlink/i
+  );
+
+  // 3. Symlinked existing target binary: $XDG_CONFIG_HOME/propellerhead/bin/propeller-graph -> outsideFile
+  const xdgSymTarget = path.join(tmp, 'xdg-sym-target');
+  const realBinDir = path.join(xdgSymTarget, 'propellerhead', 'bin');
+  fs.mkdirSync(realBinDir, { recursive: true });
+  const targetBin = path.join(realBinDir, process.platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph');
+  fs.symlinkSync(outsideFile, targetBin);
+  assert.throws(
+    () => placePropellerGraphBinary(Buffer.from('payload'), { XDG_CONFIG_HOME: xdgSymTarget }),
+    /symlink/i
+  );
+  assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), 'untouched');
+  assert.strictEqual(
+    detectToolBinary(
+      'propeller-graph',
+      { PATH: '', XDG_CONFIG_HOME: xdgSymTarget },
+      { platform: process.platform, includeDefaultDirs: false }
+    ),
+    null,
+    'detectToolBinary must ignore symlinked XDG propeller-graph binary'
+  );
+});
+
+test('Anti-leak regression: tracked repository files contain zero private legacy graph-tool references', () => {
+  const forbiddenToken = ['rusty', 'graphify'].join('');
+  const forbiddenRe = new RegExp(forbiddenToken, 'i');
+  const trackedFiles = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+    .split(/\r?\n/)
+    .map((f) => f.trim())
+    .filter(Boolean)
+    .filter((rel) => {
+      if (rel.startsWith('.maestro/') || rel.startsWith('.crew/flashmob/')) return false;
+      if (/\.(png|jpg|jpeg|gif|ico|webp|pdf|svg|woff2?)$/i.test(rel)) return false;
+      return true;
+    });
+
+  assert.ok(trackedFiles.length > 0, 'Expected tracked files from git ls-files');
+  const leaks = [];
+  for (const rel of trackedFiles) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) continue;
+    const text = fs.readFileSync(abs, 'utf8');
+    if (forbiddenRe.test(text)) {
+      leaks.push(rel);
+    }
+  }
+  assert.deepStrictEqual(
+    leaks,
+    [],
+    `Found forbidden legacy private graph-tool references in tracked files: ${leaks.join(', ')}`
+  );
 });
