@@ -113,13 +113,14 @@ npm run install:tools -- --category graph
 ```
 
 - **Supported tools (7) by category:**
-  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `propeller-graph`, `ast-grep` (`sg`)
+  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `propeller-graph` (native Rust graph engine in `native/propeller-graph/`, 20+ languages, installed via SHA-256-verified GitHub Release binary or local `cargo install --path native/propeller-graph`), `ast-grep` (`sg`)
   - `rust`: `cargo-modules`, `cargo-bloat`
   - `diagram`: `d2`
 - **CLI flags:** `--check` / `--list` (installed vs. missing status), `--dry-run` (preview install plan without mutating the system), `--category <graph|rust|diagram|all>`, `--tools <id[,id...]>`, `--platform <darwin|linux|win32>` (dry-run target override), `--no-sudo` (skip Linux root package managers and use user-space managers only), `--fail-fast`, `--json`.
-- **Safety invariants:** Executes native package managers (`brew`, `apt-get`, `dnf`, `pacman`, `winget`, `choco`, `scoop`, `npm`, `cargo`) using `shell: false` with strict `argv` arrays, scrubbed child environments, zero `curl | sh` or `wget | sh` pipes, and zero `Math.random()`.
+- **Safety invariants:** Executes native package managers (`brew`, `apt-get`, `winget`, `scoop`, `npm`, `cargo`) using `shell: false` with strict `argv` arrays, scrubbed child environments, zero `curl | sh` or `wget | sh` pipes, and zero `Math.random()`.
 
-## Crew Auto-Discovery (`"tooling"`), Offline Datasets & Observability Fencing
+- **Graph query CLI (`engine/graph-query.js`):** Build and query `.propellerhead-graph/graph.json` via `npm run graph:build` / `npm run graph:query` (`build`, `stats`, `query`, `path`, `god-nodes`, `communities`), delegating to `propeller-graph` with pure-Node fallback.
+- **Crew Auto-Discovery (`"tooling"`), Offline Datasets & Observability Fencing**
 
 - **`crew-persona.json` `"tooling"` discovery:** Declares strictly relative, repo-contained paths (`"engine": "engine/arch-audit.js"`, `"toolInstaller": "scripts/install-tools.js"`, `"datasets": ["postmortems-danluu", "k8s-cloud-outages"]`, `"foundryBuiltins": []`). `scripts/install-all.js` validates these paths fail-closed (rejecting traversal, absolute paths, and URLs) while stripping `tooling` and `installerTargets` from `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`.
 - **Offline SHA-256 datasets (`$CREW_CONFIG_DIR/datasets/`):** `engine/postmortem-corpus.js` queries SHA-256-verified offline corpora (`postmortems-danluu`, `k8s-cloud-outages`, synced via `crew datasets sync`) with `O_NOFOLLOW` containment, `--enclave` air-gapped operation, and a compact built-in 9-class fallback (`builtin-propellerhead-v1`).

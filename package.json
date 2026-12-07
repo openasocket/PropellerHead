@@ -19,6 +19,8 @@
     "check:tools": "node scripts/install-tools.js --check",
     "install:tools": "node scripts/install-tools.js",
     "arch:audit": "node engine/arch-audit.js --git-coupling --json",
+    "graph:build": "node engine/graph-query.js build --json",
+    "graph:query": "node engine/graph-query.js",
     "slice:verify": "node engine/slice-verify.js --json",
     "variant:scan": "node engine/variant-scan.js --symptom-traps --json"
   },
@@ -47,6 +49,8 @@
     "engine/",
     "hooks/",
     "lib/",
+    "native/propeller-graph/Cargo.toml",
+    "native/propeller-graph/src/",
     "pi-extension/",
     "rules/",
     "scripts/install-all.js",
