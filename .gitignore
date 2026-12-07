@@ -1,4 +1,5 @@
-/rustygraphify-out/
+/.propellerhead-graph/
+/native/propeller-graph/target/
 /.sloptimize/
 /.local/
 node_modules/

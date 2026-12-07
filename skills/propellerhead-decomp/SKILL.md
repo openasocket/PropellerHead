@@ -18,7 +18,7 @@ Decompose a feature request, architectural change, or `RainMaker` (`Value Val`) 
 2. **Compute Upstream Entry Points & Downstream Blast Radius:**
    - Trace the directed flow from external ingress (`[ext]`) through internal modules (`architecture.flows`) to persistence/execution sinks (`[int]`).
    - Partition work along module seams so each slice owns a coherent module contract.
-   - For cross-file flow/blast-radius lookups in standalone mode (skip single-file edits, non-code, or unconfigured repos), validate first (`command -v st rustygraphify` and `test -f rustygraphify-out/graph.json` or `st graph stats`); only when configured & active, lazy-load `graph-navigation.md` via `$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, else skip cleanly.
+   - For cross-file flow/blast-radius lookups in standalone mode (skip single-file edits, non-code, or unconfigured repos), validate first (`command -v st propeller-graph` and `test -f .propellerhead-graph/graph.json` or `st graph stats`); only when configured & active, lazy-load `graph-navigation.md` via `$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, else skip cleanly.
 3. **Enforce the `Atomic` Gate & 6-Field Zero-Assumption Worker Brief (*Context Is Passed, Never Assumed*):**
    - Never assume a spawned worker or subagent inherits ambient thread history. Every atomic DAG slice must define its DAG topology metadata (`sliceId`, `parentTaskId`, `owner`, `module`, `dependsOn`, `contract`) **and** all **6 mandatory zero-assumption brief fields**:
      - `goal`: Single crisp outcome the worker owns.
