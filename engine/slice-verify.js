@@ -16,6 +16,7 @@ const {
   readJsonSafe,
   writeOverflowArtifact,
   compactPayload,
+  runSafeCli,
 } = require('./compact');
 const {
   validateDagSlices,
@@ -31,7 +32,8 @@ const {
   MAX_TOP,
   DEFAULT_MAX_GRAPH_BYTES,
   normalizeRelPath,
-  loadRustyGraphifyGraph,
+  resolvePropellerGraphBin,
+  loadCodeGraph,
   scanStaticNodeDependencies,
   buildGraphModel,
   computeModuleMetrics,
@@ -43,7 +45,7 @@ const {
 const SCHEMA_VERSION = 'propellerhead.slice-verify.v1';
 const DEFAULT_SLICES_REL = '.propellerhead.json';
 const DEFAULT_RAINMAKER_REL = '.rainmaker.json';
-const DEFAULT_GRAPH_REL = path.join('rustygraphify-out', 'graph.json');
+const DEFAULT_GRAPH_REL = path.join('.propellerhead-graph', 'graph.json');
 
 const MAX_SLICE_MINUTES = 20;
 const MAX_REVIEW_ROUNDS = 3;
@@ -1066,36 +1068,60 @@ function runCouplingChecks(resolvedRoot, loadedSlices, options) {
   const mergedNodes = new Set();
   const mergedEdges = new Map();
   const sources = [];
-  let graphLoadedFromRusty = false;
-  let rustyCrossFileEdges = 0;
+  let graphLoadedFromCodeGraph = false;
+  let codeGraphCrossFileEdges = 0;
 
   if (options.graphPath) {
     const resolvedGraph = resolveUserPath(options.graphPath, resolvedRoot);
-    const g = loadRustyGraphifyGraph(resolvedGraph, resolvedRoot, {
+    const g = loadCodeGraph(resolvedGraph, resolvedRoot, {
       maxGraphBytes: options.maxGraphBytes ?? DEFAULT_MAX_GRAPH_BYTES,
     });
-    graphLoadedFromRusty = true;
-    rustyCrossFileEdges = g.crossFileEdgeCount;
-    sources.push('rustygraphify');
+    graphLoadedFromCodeGraph = true;
+    codeGraphCrossFileEdges = g.crossFileEdgeCount;
+    sources.push(g.source);
     for (const n of g.fileNodes) mergedNodes.add(n);
     for (const [k, w] of g.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
   } else {
     const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
     assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
-    const st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+    let st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+
+    const shouldAttemptGraphBuild =
+      (options.buildGraph === true || !st) &&
+      options.noBuildGraph !== true &&
+      options.disableCliAnalyzers !== true;
+
+    if (shouldAttemptGraphBuild) {
+      const propellerBin = resolvePropellerGraphBin(options.env || process.env, resolvedRoot);
+      if (propellerBin) {
+        const buildTimeoutMs =
+          Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+            ? Math.min(60000, Math.max(100, Math.floor(Number(options.timeoutMs))))
+            : 30000;
+        runSafeCli(propellerBin, ['build', '--root', resolvedRoot, '--json'], {
+          cwd: resolvedRoot,
+          env: options.env || process.env,
+          enclave: Boolean(options.enclave),
+          timeoutMs: buildTimeoutMs,
+        });
+        assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
+        st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+      }
+    }
+
     if (st) {
-      const g = loadRustyGraphifyGraph(defaultGraph, resolvedRoot, {
+      const g = loadCodeGraph(defaultGraph, resolvedRoot, {
         maxGraphBytes: options.maxGraphBytes ?? DEFAULT_MAX_GRAPH_BYTES,
       });
-      graphLoadedFromRusty = true;
-      rustyCrossFileEdges = g.crossFileEdgeCount;
-      sources.push('rustygraphify');
+      graphLoadedFromCodeGraph = true;
+      codeGraphCrossFileEdges = g.crossFileEdgeCount;
+      sources.push(g.source);
       for (const n of g.fileNodes) mergedNodes.add(n);
       for (const [k, w] of g.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
     }
   }
 
-  if (options.forceStaticFallback === true || (!options.graphPath && (!graphLoadedFromRusty || rustyCrossFileEdges === 0))) {
+  if (options.forceStaticFallback === true || (!options.graphPath && (!graphLoadedFromCodeGraph || codeGraphCrossFileEdges === 0))) {
     const stGraph = scanStaticNodeDependencies(resolvedRoot, options);
     sources.push('static-node');
     for (const n of stGraph.fileNodes) mergedNodes.add(n);
