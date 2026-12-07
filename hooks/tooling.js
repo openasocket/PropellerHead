@@ -1,7 +1,7 @@
 'use strict';
 
 // Shared tri-state tooling policy resolver, standalone persister, and environment-validated
-// runtime probe for SlopTimize (`st`) and RustyGraphify graph navigation.
+// runtime probe for SlopTimize (`st`) and PropellerGraph (`propeller-graph`) graph navigation.
 // Zero dependencies; symlink-hardened and fail-closed.
 
 const fs = require('fs');
@@ -295,13 +295,54 @@ function isNonSymlinkFile(targetPath) {
   }
 }
 
+function isRegularExecutableNoSymlink(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim() || CONTROL_CHAR_RE.test(candidatePath)) {
+    return false;
+  }
+  try {
+    const resolved = path.resolve(candidatePath);
+    assertNoAncestorSymlinks(resolved, 'propeller-graph binary');
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    if (process.platform !== 'win32') {
+      fs.accessSync(resolved, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findPropellerGraphExecutable(env = process.env) {
+  const safeEnv = env || process.env;
+  const fromPath = findExecutableOnPath('propeller-graph', safeEnv);
+  if (fromPath) return fromPath;
+
+  const rawXdg = String(getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME') || '').trim();
+  const home = getHomeDir(safeEnv);
+  const configBase = rawXdg || (home ? path.join(home, '.config') : '');
+  if (!configBase || CONTROL_CHAR_RE.test(configBase)) return null;
+
+  const binDir = path.join(configBase, 'propellerhead', 'bin');
+  const binNames = process.platform === 'win32'
+    ? ['propeller-graph.exe', 'propeller-graph']
+    : ['propeller-graph'];
+  for (const binName of binNames) {
+    const candidate = path.join(binDir, binName);
+    if (isRegularExecutableNoSymlink(candidate)) {
+      return path.resolve(candidate);
+    }
+  }
+  return null;
+}
+
 function probeWorktreeTooling(cwd = process.cwd(), env = process.env) {
   const safeEnv = env || process.env;
   const safeCwd = cwd || process.cwd();
   const hasSt = Boolean(findExecutableOnPath('st', safeEnv));
-  const hasRustygraphify = Boolean(findExecutableOnPath('rustygraphify', safeEnv));
+  const hasPropellerGraph = Boolean(findPropellerGraphExecutable(safeEnv));
 
-  const graphOutDir = path.join(safeCwd, 'rustygraphify-out');
+  const graphOutDir = path.join(safeCwd, '.propellerhead-graph');
   const graphFile = path.join(graphOutDir, 'graph.json');
   const hasWorktreeGraph = isNonSymlinkDir(graphOutDir) && isNonSymlinkFile(graphFile);
 
@@ -310,11 +351,11 @@ function probeWorktreeTooling(cwd = process.cwd(), env = process.env) {
 
   const isGraphReady =
     (hasSt && (hasWorktreeGraph || hasSloptimizeDir || hasSlopServerEnv)) ||
-    (hasRustygraphify && hasWorktreeGraph);
+    (hasPropellerGraph && hasWorktreeGraph);
 
   return {
     hasSt,
-    hasRustygraphify,
+    hasPropellerGraph,
     hasWorktreeGraph,
     hasSloptimizeDir,
     hasSlopServerEnv,
@@ -356,7 +397,7 @@ function resolveRuntimeToolingState(cwd = process.cwd(), env = process.env) {
   const graphActive =
     !graphDisabled &&
     (graphNavigationMode === 'enabled'
-      ? probe.hasSt || probe.hasRustygraphify || String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1'
+      ? probe.hasSt || probe.hasPropellerGraph || String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1'
       : probe.isGraphReady || String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1');
 
   const sloptimizePromptPath = sloptimizeActive
@@ -409,8 +450,8 @@ function formatStandaloneToolingContext(cwd = process.cwd(), env = process.env) 
   } else if (state.graphActive) {
     const caps = [];
     if (state.probe.hasSt) caps.push('st');
-    if (state.probe.hasRustygraphify && (state.probe.hasWorktreeGraph || state.graphNavigationMode === 'enabled')) {
-      caps.push('rustygraphify');
+    if (state.probe.hasPropellerGraph && (state.probe.hasWorktreeGraph || state.graphNavigationMode === 'enabled')) {
+      caps.push('propeller-graph');
     }
     lines.push(
       `- Graph Navigation: active (mode=${state.graphNavigationMode}${caps.length ? `, ${caps.join('+')}` : ''}); lazy-load $CREW_GRAPH_NAVIGATION_PROMPT (or prompts/graph-navigation.md) only for cross-file symbol/caller/flow tasks.`
@@ -435,6 +476,7 @@ module.exports = {
   resolveToolingIntegrationOptions,
   persistStandaloneToolingConfig,
   findExecutableOnPath,
+  findPropellerGraphExecutable,
   probeWorktreeTooling,
   resolveRuntimeToolingState,
   formatStandaloneToolingContext,
