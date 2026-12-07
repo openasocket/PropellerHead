@@ -9,17 +9,82 @@
 //   - scrubbed child environment via engine/compact (NODE_OPTIONS, LD_PRELOAD, DYLD_*, BASH_ENV, etc.)
 //   - POSIX X_OK executable check + safe Windows PATHEXT allowlist (excluding .ps1)
 //   - Windows .cmd/.bat -> sibling .ps1 safe pwsh/powershell invocation
+//   - SHA-256-verified release downloads via built-in https/crypto, fail-closed on --enclave or symlinks
 //   - zero randomness calls and zero hardcoded local home paths
 
+const crypto = require('crypto');
 const fs = require('fs');
+const https = require('https');
 const path = require('path');
+const zlib = require('zlib');
 const { spawnSync } = require('child_process');
-const { SCRUBBED_ENV_KEYS, scrubChildEnv } = require('../engine/compact');
-const { assertNoAncestorSymlinks } = require('../lib/fs-safe');
+const { SCRUBBED_ENV_KEYS, scrubChildEnv, runSafeCli } = require('../engine/compact');
+const {
+  assertNoAncestorSymlinks,
+  assertNotSymlinkIfExists,
+  readRegularFileBounded,
+  parseJsonPlainObject,
+  writeAtomicNoFollow,
+  copyFileSafe,
+} = require('../lib/fs-safe');
 const { getHomeDir } = require('../hooks/ensemble');
 
+const ROOT = path.resolve(__dirname, '..');
+const PROPELLERHEAD_REPO_URL = 'https://github.com/openasocket/PropellerHead';
+const PROPELLER_GRAPH_MANIFEST_REL = path.join('native', 'propeller-graph', 'Cargo.toml');
 const SCHEMA_VERSION = 'propellerhead.install-tools.v1';
 const MAX_JSON_BYTES = 8192;
+const MAX_RELEASE_REDIRECTS = 5;
+const MAX_CHECKSUMS_BYTES = 256 * 1024;
+const MAX_RELEASE_ARCHIVE_BYTES = 16 * 1024 * 1024;
+const MAX_RELEASE_BINARY_BYTES = 3 * 1024 * 1024;
+const DEFAULT_HTTPS_TIMEOUT_MS = 30000;
+const CONTROL_CHAR_RE = /[\r\n\0]/;
+const HEX_SHA256_RE = /^[a-fA-F0-9]{64}$/;
+const SAFE_RELEASE_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+const ALLOWED_RELEASE_HOSTS = Object.freeze([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
+const ALLOWED_RELEASE_HOST_SET = new Set(ALLOWED_RELEASE_HOSTS);
+
+const RELEASE_TARGETS = Object.freeze({
+  'darwin:arm64': Object.freeze({
+    target: 'aarch64-apple-darwin',
+    archiveExt: '.tar.gz',
+    archiveFormat: 'tar.gz',
+    binaryName: 'propeller-graph',
+  }),
+  'darwin:x64': Object.freeze({
+    target: 'x86_64-apple-darwin',
+    archiveExt: '.tar.gz',
+    archiveFormat: 'tar.gz',
+    binaryName: 'propeller-graph',
+  }),
+  'linux:x64': Object.freeze({
+    target: 'x86_64-unknown-linux-gnu',
+    archiveExt: '.tar.gz',
+    archiveFormat: 'tar.gz',
+    binaryName: 'propeller-graph',
+  }),
+  'linux:arm64': Object.freeze({
+    target: 'aarch64-unknown-linux-gnu',
+    archiveExt: '.tar.gz',
+    archiveFormat: 'tar.gz',
+    binaryName: 'propeller-graph',
+  }),
+  'win32:x64': Object.freeze({
+    target: 'x86_64-pc-windows-msvc',
+    archiveExt: '.zip',
+    archiveFormat: 'zip',
+    binaryName: 'propeller-graph.exe',
+  }),
+});
+
 const VALID_CATEGORIES = Object.freeze(new Set(['graph', 'rust', 'diagram', 'all']));
 const ALLOWED_WIN_PATHEXT = Object.freeze(['.exe', '.cmd', '.bat', '.com']);
 const ALLOWED_WIN_PATHEXT_SET = new Set(ALLOWED_WIN_PATHEXT);
@@ -49,11 +114,11 @@ const TOOL_CATALOG = Object.freeze({
     binaries: Object.freeze(['madge']),
     description: 'Circular dependency & module graph analyzer for JS/TS',
   }),
-  rustygraphify: Object.freeze({
-    id: 'rustygraphify',
+  'propeller-graph': Object.freeze({
+    id: 'propeller-graph',
     category: 'graph',
-    binaries: Object.freeze(['rustygraphify']),
-    description: 'Fast local code-graph indexer producing rustygraphify-out/graph.json',
+    binaries: Object.freeze(['propeller-graph']),
+    description: 'Pure-Rust multi-language code-graph indexer producing .propellerhead-graph/graph.json',
   }),
   'ast-grep': Object.freeze({
     id: 'ast-grep',
@@ -116,18 +181,28 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
       Object.freeze({ manager: 'npm', args: Object.freeze(['install', '-g', 'madge']) }),
     ]),
   }),
-  rustygraphify: Object.freeze({
-    homepage: 'https://github.com/openasocket/rustygraphify',
+  'propeller-graph': Object.freeze({
+    homepage: PROPELLERHEAD_REPO_URL,
     darwin: Object.freeze([
-      Object.freeze({ manager: 'cargo', args: Object.freeze(['install', 'rustygraphify']) }),
-      Object.freeze({ manager: 'brew', args: Object.freeze(['install', 'rustygraphify']) }),
+      Object.freeze({
+        manager: 'cargo',
+        args: Object.freeze(['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml']),
+      }),
+      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
     ]),
     linux: Object.freeze([
-      Object.freeze({ manager: 'cargo', args: Object.freeze(['install', 'rustygraphify']) }),
-      Object.freeze({ manager: 'brew', args: Object.freeze(['install', 'rustygraphify']) }),
+      Object.freeze({
+        manager: 'cargo',
+        args: Object.freeze(['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml']),
+      }),
+      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
     ]),
     win32: Object.freeze([
-      Object.freeze({ manager: 'cargo', args: Object.freeze(['install', 'rustygraphify']) }),
+      Object.freeze({
+        manager: 'cargo',
+        args: Object.freeze(['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml']),
+      }),
+      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
     ]),
   }),
   'ast-grep': Object.freeze({
@@ -232,6 +307,718 @@ function normalizePlatform(rawPlatform) {
   if (p === 'linux') return 'linux';
   if (p === 'windows' || p === 'win' || p === 'win32') return 'win32';
   throw new Error(`Unsupported platform "${rawPlatform}". Expected darwin, linux, or win32.`);
+}
+
+function normalizeArch(rawArch) {
+  const a = String(rawArch || process.arch).trim().toLowerCase();
+  if (a === 'arm64' || a === 'aarch64') return 'arm64';
+  if (a === 'x64' || a === 'x86_64' || a === 'amd64') return 'x64';
+  throw new Error(`Unsupported architecture "${rawArch}". Expected x64 or arm64.`);
+}
+
+function readDefaultReleaseTag(rootDir = ROOT) {
+  try {
+    const pkgPath = path.join(path.resolve(rootDir || ROOT), 'package.json');
+    const raw = readRegularFileBounded(pkgPath, 256 * 1024, 'package.json');
+    const parsed = parseJsonPlainObject(raw, 'package.json');
+    const ver = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+    if (ver && SAFE_RELEASE_TAG_RE.test(ver)) {
+      return ver.startsWith('v') ? ver : `v${ver}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return 'v0.2.0';
+}
+
+function resolvePropellerGraphInstallDir(env = process.env) {
+  const safeEnv = env && typeof env === 'object' ? env : process.env;
+  const rawXdg = getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME');
+  let configBase = '';
+  if (rawXdg !== undefined && rawXdg !== null && String(rawXdg).trim() !== '') {
+    configBase = String(rawXdg).trim();
+  } else {
+    const home =
+      getEnvCaseInsensitive(safeEnv, 'HOME') ||
+      getEnvCaseInsensitive(safeEnv, 'USERPROFILE') ||
+      getHomeDir(safeEnv);
+    if (typeof home === 'string' && home.trim() !== '') {
+      configBase = path.join(home.trim(), '.config');
+    }
+  }
+  if (!configBase || CONTROL_CHAR_RE.test(configBase)) {
+    throw new Error('Unable to resolve valid XDG_CONFIG_HOME or HOME for propeller-graph installation');
+  }
+  const installDir = path.resolve(configBase, 'propellerhead', 'bin');
+  assertNoAncestorSymlinks(installDir, 'propeller-graph install dir');
+  const existing = assertNotSymlinkIfExists(installDir, 'propeller-graph install dir');
+  if (existing && !existing.isDirectory()) {
+    throw new Error(`Refusing non-directory propeller-graph install path: ${installDir}`);
+  }
+  return installDir;
+}
+
+function getReleaseAssetForPlatform(rawPlatform = process.platform, rawArch = process.arch, options = {}) {
+  let platInput = rawPlatform;
+  let archInput = rawArch;
+  let opts = options || {};
+  if (rawPlatform && typeof rawPlatform === 'object' && !Array.isArray(rawPlatform)) {
+    opts = rawPlatform;
+    platInput = opts.platform || process.platform;
+    archInput = opts.arch || process.arch;
+  }
+
+  const platform = normalizePlatform(platInput);
+  const arch = normalizeArch(archInput);
+  const key = `${platform}:${arch}`;
+  const spec = Object.prototype.hasOwnProperty.call(RELEASE_TARGETS, key) ? RELEASE_TARGETS[key] : null;
+  if (!spec) {
+    throw new Error(`No prebuilt propeller-graph release asset defined for ${platform}/${arch}`);
+  }
+
+  const rawTag = opts.tag || opts.version || readDefaultReleaseTag(opts.rootDir || ROOT);
+  const cleanTag = String(rawTag || '').trim();
+  if (!cleanTag || !SAFE_RELEASE_TAG_RE.test(cleanTag)) {
+    throw new Error(`Invalid release tag "${String(rawTag)}"`);
+  }
+  const tag = cleanTag.startsWith('v') ? cleanTag : `v${cleanTag}`;
+  const version = tag.slice(1);
+  const assetName = `propeller-graph-${spec.target}${spec.archiveExt}`;
+  const checksumsName = 'SHA256SUMS.txt';
+  const baseReleaseUrl = `${PROPELLERHEAD_REPO_URL}/releases/download/${tag}`;
+  const downloadUrl = `${baseReleaseUrl}/${assetName}`;
+  const checksumsUrl = `${baseReleaseUrl}/${checksumsName}`;
+
+  return Object.freeze({
+    tag,
+    version,
+    platform,
+    arch,
+    target: spec.target,
+    binaryName: spec.binaryName,
+    assetName,
+    archiveFormat: spec.archiveFormat,
+    checksumsName,
+    downloadUrl,
+    assetUrl: downloadUrl,
+    checksumsUrl,
+  });
+}
+
+function parseSha256Sums(checksumsText, assetName) {
+  if (typeof checksumsText !== 'string' || checksumsText.trim().length === 0) {
+    throw new Error('Empty or invalid SHA256SUMS.txt content');
+  }
+  if (Buffer.byteLength(checksumsText, 'utf8') > MAX_CHECKSUMS_BYTES) {
+    throw new Error(`Oversized SHA256SUMS.txt content (> ${MAX_CHECKSUMS_BYTES} bytes)`);
+  }
+  const targetAsset = String(assetName || '').trim();
+  if (
+    !targetAsset ||
+    !SAFE_ASSET_NAME_RE.test(targetAsset) ||
+    targetAsset.includes('..') ||
+    targetAsset === '.'
+  ) {
+    throw new Error(`Invalid release asset name for SHA-256 lookup: "${String(assetName)}"`);
+  }
+
+  let matchedHash = null;
+  for (const rawLine of checksumsText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.match(/^([a-fA-F0-9]{64})\s+\*?(\S+)$/);
+    if (!parts) continue;
+    const hash = parts[1].toLowerCase();
+    const entryFile = parts[2].replace(/^\.\//, '');
+    if (entryFile.includes('/') || entryFile.includes('\\') || entryFile.includes('..')) {
+      continue;
+    }
+    if (entryFile === targetAsset) {
+      if (matchedHash && matchedHash !== hash) {
+        throw new Error(`Conflicting SHA-256 entries in SHA256SUMS.txt for ${targetAsset}`);
+      }
+      matchedHash = hash;
+    }
+  }
+
+  if (!matchedHash) {
+    throw new Error(`Missing SHA-256 entry in SHA256SUMS.txt for ${targetAsset}`);
+  }
+  return matchedHash;
+}
+
+function verifyBinarySha256(binaryData, expectedOrChecksums, assetName = null) {
+  let buf;
+  if (Buffer.isBuffer(binaryData)) {
+    buf = binaryData;
+  } else if (binaryData instanceof Uint8Array) {
+    buf = Buffer.from(binaryData);
+  } else {
+    throw new Error('Invalid binary payload for SHA-256 verification: expected Buffer or Uint8Array');
+  }
+  if (buf.length === 0) {
+    throw new Error('Refusing empty binary payload during SHA-256 verification');
+  }
+
+  let expectedHex = '';
+  let resolvedAsset = typeof assetName === 'string' && assetName.trim() ? assetName.trim() : null;
+
+  if (expectedOrChecksums && typeof expectedOrChecksums === 'object' && !Array.isArray(expectedOrChecksums)) {
+    if (expectedOrChecksums.assetName && !resolvedAsset) {
+      resolvedAsset = String(expectedOrChecksums.assetName).trim();
+    }
+    const sumsText = expectedOrChecksums.checksumsText ?? expectedOrChecksums.sha256Sums;
+    if (sumsText !== undefined && sumsText !== null) {
+      expectedHex = parseSha256Sums(String(sumsText), resolvedAsset);
+    } else if (typeof expectedOrChecksums.expectedSha256 === 'string') {
+      const candidate = expectedOrChecksums.expectedSha256.trim();
+      if (!HEX_SHA256_RE.test(candidate)) {
+        throw new Error('Invalid expected SHA-256 digest: expected 64 hex characters');
+      }
+      expectedHex = candidate.toLowerCase();
+    } else {
+      throw new Error('Missing expectedSha256 or checksumsText for SHA-256 verification');
+    }
+  } else if (typeof expectedOrChecksums === 'string') {
+    const trimmed = expectedOrChecksums.trim();
+    if (HEX_SHA256_RE.test(trimmed)) {
+      expectedHex = trimmed.toLowerCase();
+    } else if (resolvedAsset) {
+      expectedHex = parseSha256Sums(expectedOrChecksums, resolvedAsset);
+    } else {
+      throw new Error('Invalid expected SHA-256 digest: expected 64 hex characters');
+    }
+  } else {
+    throw new Error('Missing expected SHA-256 digest or SHA256SUMS.txt content');
+  }
+
+  const actualHex = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+  const actualBuf = Buffer.from(actualHex, 'hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+    const label = resolvedAsset ? ` for ${resolvedAsset}` : '';
+    throw new Error(`SHA-256 verification failed${label}: expected ${expectedHex}, got ${actualHex}`);
+  }
+
+  return {
+    ok: true,
+    sha256: actualHex,
+    bytes: buf.length,
+    ...(resolvedAsset ? { assetName: resolvedAsset } : {}),
+  };
+}
+
+function readTarString(block, start, length) {
+  const slice = block.subarray(start, start + length);
+  const nulIdx = slice.indexOf(0);
+  return (nulIdx === -1 ? slice : slice.subarray(0, nulIdx)).toString('utf8').trim();
+}
+
+function extractBinaryFromTarGz(archiveBuf, binaryName, maxBinaryBytes = MAX_RELEASE_BINARY_BYTES) {
+  const maxTarBytes = Math.max(maxBinaryBytes + 1024 * 1024, 4 * 1024 * 1024);
+  const tarBuf = zlib.gunzipSync(archiveBuf, { maxOutputLength: maxTarBytes });
+  let offset = 0;
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    let allZero = true;
+    for (let i = 0; i < 512; i += 1) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const name = readTarString(header, 0, 100);
+    const prefix = readTarString(header, 345, 155);
+    const fullName = (prefix ? `${prefix}/${name}` : name).replace(/\\/g, '/');
+    const sizeRaw = readTarString(header, 124, 12);
+    const size = sizeRaw ? parseInt(sizeRaw, 8) : 0;
+    if (!Number.isFinite(size) || size < 0 || offset + 512 + size > tarBuf.length) {
+      throw new Error('Malformed tar archive header in propeller-graph release asset');
+    }
+
+    const typeByte = header[156];
+    const isRegular = typeByte === 0 || typeByte === 0x30; // '\0' or '0'
+    const isSymlink = typeByte === 0x32 || typeByte === 0x31; // '2' (symlink) or '1' (hardlink)
+    const segments = fullName.split('/').filter(Boolean);
+    if (segments.includes('..')) {
+      throw new Error(`Refusing path-traversal tar entry: ${fullName}`);
+    }
+    const base = segments.length > 0 ? segments[segments.length - 1] : '';
+    if (base === binaryName) {
+      if (isSymlink || !isRegular) {
+        throw new Error(`Refusing non-regular tar entry for ${binaryName}`);
+      }
+      if (size === 0 || size > maxBinaryBytes) {
+        throw new Error(`Refusing invalid ${binaryName} binary size (${size} bytes)`);
+      }
+      return Buffer.from(tarBuf.subarray(offset + 512, offset + 512 + size));
+    }
+
+    const padded = Math.ceil(size / 512) * 512;
+    offset += 512 + padded;
+  }
+
+  throw new Error(`Binary "${binaryName}" not found inside .tar.gz release archive`);
+}
+
+function extractBinaryFromZip(archiveBuf, binaryName, maxBinaryBytes = MAX_RELEASE_BINARY_BYTES) {
+  if (archiveBuf.length < 22) {
+    throw new Error('Malformed zip archive: too small');
+  }
+  const minEocdOffset = Math.max(0, archiveBuf.length - 65557);
+  let eocdOffset = -1;
+  for (let pos = archiveBuf.length - 22; pos >= minEocdOffset; pos -= 1) {
+    if (archiveBuf.readUInt32LE(pos) === 0x06054b50) {
+      eocdOffset = pos;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('Malformed zip archive: End of Central Directory not found');
+  }
+
+  const totalEntries = archiveBuf.readUInt16LE(eocdOffset + 10);
+  const cdSize = archiveBuf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = archiveBuf.readUInt32LE(eocdOffset + 16);
+  if (cdOffset + cdSize > archiveBuf.length) {
+    throw new Error('Malformed zip archive: Central Directory out of bounds');
+  }
+
+  let ptr = cdOffset;
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (ptr + 46 > archiveBuf.length || archiveBuf.readUInt32LE(ptr) !== 0x02014b4d) {
+      throw new Error('Malformed zip archive: invalid Central Directory entry');
+    }
+    const method = archiveBuf.readUInt16LE(ptr + 10);
+    const compSize = archiveBuf.readUInt32LE(ptr + 20);
+    const uncompSize = archiveBuf.readUInt32LE(ptr + 24);
+    const nameLen = archiveBuf.readUInt16LE(ptr + 28);
+    const extraLen = archiveBuf.readUInt16LE(ptr + 30);
+    const commentLen = archiveBuf.readUInt16LE(ptr + 32);
+    const externalAttrs = archiveBuf.readUInt32LE(ptr + 38);
+    const localHeaderOffset = archiveBuf.readUInt32LE(ptr + 42);
+
+    if (ptr + 46 + nameLen + extraLen + commentLen > archiveBuf.length) {
+      throw new Error('Malformed zip archive: truncated entry metadata');
+    }
+    const entryName = archiveBuf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8').replace(/\\/g, '/');
+    ptr += 46 + nameLen + extraLen + commentLen;
+
+    const segments = entryName.split('/').filter(Boolean);
+    if (segments.includes('..')) {
+      throw new Error(`Refusing path-traversal zip entry: ${entryName}`);
+    }
+    const base = segments.length > 0 ? segments[segments.length - 1] : '';
+    if (base !== binaryName || entryName.endsWith('/')) continue;
+
+    const unixFileType = (externalAttrs >>> 16) & 0o170000;
+    if (unixFileType === 0o120000) {
+      throw new Error(`Refusing symlink zip entry for ${binaryName}`);
+    }
+    if (uncompSize === 0 || uncompSize > maxBinaryBytes) {
+      throw new Error(`Refusing invalid ${binaryName} binary size (${uncompSize} bytes)`);
+    }
+    if (localHeaderOffset + 30 > archiveBuf.length || archiveBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error('Malformed zip archive: invalid Local File Header');
+    }
+    const localNameLen = archiveBuf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = archiveBuf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > archiveBuf.length) {
+      throw new Error('Malformed zip archive: compressed data out of bounds');
+    }
+    const rawData = archiveBuf.subarray(dataStart, dataEnd);
+    let extracted;
+    if (method === 0) {
+      extracted = Buffer.from(rawData);
+    } else if (method === 8) {
+      extracted = zlib.inflateRawSync(rawData, { maxOutputLength: maxBinaryBytes });
+    } else {
+      throw new Error(`Unsupported zip compression method ${method} for ${binaryName}`);
+    }
+    if (extracted.length !== uncompSize) {
+      throw new Error(`Zip size mismatch for ${binaryName}: expected ${uncompSize}, got ${extracted.length}`);
+    }
+    return extracted;
+  }
+
+  throw new Error(`Binary "${binaryName}" not found inside .zip release archive`);
+}
+
+function extractReleaseBinary(assetBuffer, releaseAsset, options = {}) {
+  if (!Buffer.isBuffer(assetBuffer) || assetBuffer.length === 0) {
+    throw new Error('Invalid or empty release asset buffer');
+  }
+  const maxBinaryBytes = Number(options.maxBinaryBytes) > 0 ? Number(options.maxBinaryBytes) : MAX_RELEASE_BINARY_BYTES;
+  const assetName = String((releaseAsset && releaseAsset.assetName) || '');
+  const binaryName = String((releaseAsset && releaseAsset.binaryName) || 'propeller-graph');
+
+  if (assetName.endsWith('.tar.gz') || assetName.endsWith('.tgz')) {
+    return extractBinaryFromTarGz(assetBuffer, binaryName, maxBinaryBytes);
+  }
+  if (assetName.endsWith('.zip')) {
+    return extractBinaryFromZip(assetBuffer, binaryName, maxBinaryBytes);
+  }
+  if (assetBuffer.length > maxBinaryBytes) {
+    throw new Error(`Refusing oversized release binary (${assetBuffer.length} > ${maxBinaryBytes} bytes)`);
+  }
+  return Buffer.from(assetBuffer);
+}
+
+function validateReleaseHttpsUrl(rawUrl, allowedHosts = ALLOWED_RELEASE_HOST_SET) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    throw new Error(`Invalid release download URL: ${String(rawUrl)}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`Refusing non-HTTPS release URL: ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Refusing release URL containing embedded credentials');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!allowedHosts.has(host)) {
+    throw new Error(`Refusing untrusted release host "${host}"`);
+  }
+  return parsed;
+}
+
+function fetchHttpsBufferAsync(rawUrl, options = {}) {
+  if (options.enclave === true) {
+    return Promise.reject(new Error('Refusing network release download in --enclave offline mode'));
+  }
+  const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : MAX_RELEASE_ARCHIVE_BYTES;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_HTTPS_TIMEOUT_MS;
+  const maxRedirects = Number.isInteger(options.maxRedirects) ? options.maxRedirects : MAX_RELEASE_REDIRECTS;
+  const allowedHosts = options.allowedHosts instanceof Set
+    ? options.allowedHosts
+    : (Array.isArray(options.allowedHosts) ? new Set(options.allowedHosts.map((h) => String(h).toLowerCase())) : ALLOWED_RELEASE_HOST_SET);
+  const httpsGet = options.httpsGetFn || https.get;
+
+  return new Promise((resolve, reject) => {
+    const step = (targetUrl, redirectsRemaining) => {
+      let parsedUrl;
+      try {
+        parsedUrl = validateReleaseHttpsUrl(targetUrl, allowedHosts);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+
+      let settled = false;
+      const finishErr = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      const finishOk = (buf) => {
+        if (settled) return;
+        settled = true;
+        resolve(buf);
+      };
+
+      const req = httpsGet(
+        parsedUrl,
+        {
+          headers: {
+            'User-Agent': 'propellerhead-install-tools',
+            Accept: 'application/octet-stream, text/plain, */*',
+          },
+          rejectUnauthorized: true,
+          timeout: timeoutMs,
+        },
+        (res) => {
+          const status = Number(res.statusCode || 0);
+          if (status >= 300 && status < 400) {
+            res.resume();
+            if (redirectsRemaining <= 0) {
+              finishErr(new Error(`Redirect error: exceeded maximum ${maxRedirects} redirects`));
+              return;
+            }
+            const location = res.headers && res.headers.location;
+            if (typeof location !== 'string' || !location.trim()) {
+              finishErr(new Error(`Redirect error: HTTP ${status} missing Location header`));
+              return;
+            }
+            let nextUrl;
+            try {
+              nextUrl = new URL(location, parsedUrl).toString();
+              validateReleaseHttpsUrl(nextUrl, allowedHosts);
+            } catch (redirectErr) {
+              finishErr(new Error(`Redirect error: ${redirectErr.message}`));
+              return;
+            }
+            step(nextUrl, redirectsRemaining - 1);
+            return;
+          }
+
+          if (status !== 200) {
+            res.resume();
+            finishErr(new Error(`HTTPS release download failed with HTTP ${status} for ${parsedUrl.pathname}`));
+            return;
+          }
+
+          const chunks = [];
+          let total = 0;
+          res.on('data', (chunk) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            if (total > maxBytes) {
+              req.destroy();
+              finishErr(new Error(`Release download exceeded ${maxBytes} bytes limit`));
+              return;
+            }
+            chunks.push(buf);
+          });
+          res.on('error', (err) => {
+            finishErr(new Error(`TLS/HTTPS stream error: ${err.message}`));
+          });
+          res.on('end', () => {
+            finishOk(Buffer.concat(chunks, total));
+          });
+        }
+      );
+
+      req.on('timeout', () => {
+        req.destroy(new Error(`HTTPS download timed out after ${timeoutMs}ms`));
+      });
+      req.on('error', (err) => {
+        finishErr(new Error(`TLS/HTTPS request error: ${err.message}`));
+      });
+    };
+
+    step(rawUrl, maxRedirects);
+  });
+}
+
+function fetchHttpsBufferSync(rawUrl, options = {}) {
+  if (options.enclave === true) {
+    throw new Error('Refusing network release download in --enclave offline mode');
+  }
+  validateReleaseHttpsUrl(rawUrl);
+  if (typeof options.fetchBufferFn === 'function') {
+    const out = options.fetchBufferFn(rawUrl, options);
+    if (!Buffer.isBuffer(out)) {
+      throw new Error('Custom fetchBufferFn must return a Buffer');
+    }
+    return out;
+  }
+
+  const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : MAX_RELEASE_ARCHIVE_BYTES;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_HTTPS_TIMEOUT_MS;
+  const scrubbed = scrubChildEnv(options.env || process.env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
+  const workerCode = [
+    'const mod = require(process.argv[1]);',
+    'mod.fetchHttpsBufferAsync(process.argv[2], {',
+    '  maxBytes: Number(process.argv[3]),',
+    '  timeoutMs: Number(process.argv[4]),',
+    '}).then((buf) => {',
+    '  process.stdout.write(buf);',
+    '}).catch((err) => {',
+    '  process.stderr.write(String((err && err.message) || err));',
+    '  process.exit(1);',
+    '});',
+  ].join(' ');
+
+  const res = spawnSync(
+    process.execPath,
+    ['-e', workerCode, __filename, String(rawUrl), String(maxBytes), String(timeoutMs)],
+    {
+      env: scrubbed,
+      timeout: timeoutMs + 3000,
+      maxBuffer: maxBytes + 65536,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
+  if (!res || res.error || res.status !== 0) {
+    const detail = res && res.error
+      ? res.error.message
+      : String((res && res.stderr ? res.stderr.toString('utf8') : '') || '').trim();
+    throw new Error(detail || 'HTTPS release download failed');
+  }
+  return Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(res.stdout || '');
+}
+
+function placePropellerGraphBinary(sourceOrBuffer, env = process.env, options = {}) {
+  const platform = normalizePlatform(options.platform || process.platform);
+  const installDir = resolvePropellerGraphInstallDir(env);
+  const binName = platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph';
+  const destPath = path.join(installDir, binName);
+
+  assertNoAncestorSymlinks(destPath, 'propeller-graph destination');
+  assertNotSymlinkIfExists(installDir, 'propeller-graph install dir');
+  assertNotSymlinkIfExists(destPath, 'propeller-graph binary');
+  fs.mkdirSync(installDir, { recursive: true, mode: 0o700 });
+  assertNoAncestorSymlinks(destPath, 'propeller-graph destination');
+
+  if (Buffer.isBuffer(sourceOrBuffer)) {
+    if (sourceOrBuffer.length === 0 || sourceOrBuffer.length > MAX_RELEASE_BINARY_BYTES) {
+      throw new Error(
+        `Refusing invalid propeller-graph binary size (${sourceOrBuffer.length} bytes; limit ${MAX_RELEASE_BINARY_BYTES})`
+      );
+    }
+    writeAtomicNoFollow(destPath, sourceOrBuffer, 'propeller-graph binary', 0o755);
+  } else if (typeof sourceOrBuffer === 'string' && sourceOrBuffer.trim()) {
+    copyFileSafe(sourceOrBuffer, destPath, 'propeller-graph binary', null, 0o755);
+  } else {
+    throw new Error('Invalid propeller-graph binary source');
+  }
+
+  return destPath;
+}
+
+function hasLocalPropellerGraphCrate(rootDir = ROOT) {
+  try {
+    const resolvedRoot = path.resolve(rootDir || ROOT);
+    const manifestPath = path.join(resolvedRoot, PROPELLER_GRAPH_MANIFEST_REL);
+    assertNoAncestorSymlinks(manifestPath, 'propeller-graph Cargo.toml', resolvedRoot);
+    const st = assertNotSymlinkIfExists(manifestPath, 'propeller-graph Cargo.toml');
+    return Boolean(st && st.isFile());
+  } catch {
+    return false;
+  }
+}
+
+function installPropellerGraphFromCargo(options = {}) {
+  const platform = normalizePlatform(options.platform || process.platform);
+  const rootDir = path.resolve(options.rootDir || ROOT);
+  const env = scrubChildEnv(options.env || process.env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
+  const enclave = Boolean(options.enclave);
+  const timeoutMs = Math.max(10000, Number(options.timeoutMs) || 120000);
+
+  // Validate destination directory for symlinks fail-closed before building
+  resolvePropellerGraphInstallDir(env);
+
+  const manifestPath = path.join(rootDir, PROPELLER_GRAPH_MANIFEST_REL);
+  assertNoAncestorSymlinks(manifestPath, 'propeller-graph Cargo.toml', rootDir);
+  const manifestStat = assertNotSymlinkIfExists(manifestPath, 'propeller-graph Cargo.toml');
+  if (!manifestStat || !manifestStat.isFile()) {
+    throw new Error(`Missing local propeller-graph manifest: ${manifestPath}`);
+  }
+
+  const cargoBin =
+    options.cargoBinary ||
+    findExecutable('cargo', env, { platform, includeDefaultDirs: options.includeDefaultDirs });
+  if (!cargoBin) {
+    throw new Error('cargo executable not found on PATH');
+  }
+
+  const cargoArgs = enclave
+    ? ['build', '--release', '--offline', '--manifest-path', manifestPath]
+    : ['build', '--release', '--manifest-path', manifestPath];
+  const inv = resolveWindowsSafeInvocation(cargoBin, cargoArgs, env, {
+    platform,
+    includeDefaultDirs: options.includeDefaultDirs,
+  });
+
+  if (typeof options.spawnFn === 'function') {
+    const res = options.spawnFn(inv.binary, inv.args, {
+      cwd: rootDir,
+      env,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      shell: false,
+      windowsHide: true,
+      stdio: options.inheritStdio ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+    });
+    if (!res || res.error || res.status !== 0) {
+      const msg = res && res.error
+        ? res.error.message
+        : String((res && (res.stderr || res.stdout)) || `cargo build exited ${res ? res.status : -1}`).trim();
+      throw new Error(msg.slice(0, 400));
+    }
+  } else {
+    const cliRes = runSafeCli(inv.binary, inv.args, {
+      cwd: rootDir,
+      env,
+      enclave,
+      extraStrip: EXTRA_PM_SCRUB_KEYS,
+      timeoutMs,
+      resolvePath: false,
+    });
+    if (!cliRes.ok) {
+      const msg = String(cliRes.error || cliRes.stderr || cliRes.stdout || `cargo build exited ${cliRes.status}`).trim();
+      throw new Error(msg.slice(0, 400));
+    }
+  }
+
+  const binName = platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph';
+  const customTarget = getEnvCaseInsensitive(env, 'CARGO_TARGET_DIR');
+  const targetBase = customTarget && !CONTROL_CHAR_RE.test(String(customTarget))
+    ? path.resolve(rootDir, String(customTarget).trim())
+    : path.join(rootDir, 'native', 'propeller-graph', 'target');
+  const builtBinaryPath = path.join(targetBase, 'release', binName);
+
+  assertNoAncestorSymlinks(builtBinaryPath, 'compiled propeller-graph binary');
+  const builtStat = assertNotSymlinkIfExists(builtBinaryPath, 'compiled propeller-graph binary');
+  if (!builtStat || !builtStat.isFile()) {
+    throw new Error(`Compiled propeller-graph binary not found at ${builtBinaryPath}`);
+  }
+
+  const destPath = placePropellerGraphBinary(builtBinaryPath, env, { platform });
+  return {
+    ok: true,
+    method: 'cargo-local',
+    installedPath: destPath,
+  };
+}
+
+function installPropellerGraphFromRelease(options = {}) {
+  if (options.enclave === true) {
+    throw new Error('Refusing network release download in --enclave offline mode');
+  }
+  const platform = normalizePlatform(options.platform || process.platform);
+  const arch = normalizeArch(options.arch || process.arch);
+  const env = scrubChildEnv(options.env || process.env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
+  const timeoutMs = Math.max(5000, Number(options.timeoutMs) || DEFAULT_HTTPS_TIMEOUT_MS);
+
+  // Fail closed on symlinked destination before touching the network
+  const installDir = resolvePropellerGraphInstallDir(env);
+  const releaseAsset = getReleaseAssetForPlatform(platform, arch, {
+    tag: options.tag,
+    version: options.version,
+    rootDir: options.rootDir || ROOT,
+  });
+  const destCandidate = path.join(installDir, releaseAsset.binaryName);
+  assertNoAncestorSymlinks(destCandidate, 'propeller-graph destination');
+  assertNotSymlinkIfExists(destCandidate, 'propeller-graph binary');
+
+  const checksumsBuf = fetchHttpsBufferSync(releaseAsset.checksumsUrl, {
+    env,
+    enclave: false,
+    maxBytes: MAX_CHECKSUMS_BYTES,
+    timeoutMs,
+    fetchBufferFn: options.fetchBufferFn,
+  });
+  const checksumsText = checksumsBuf.toString('utf8');
+
+  const archiveBuf = fetchHttpsBufferSync(releaseAsset.downloadUrl, {
+    env,
+    enclave: false,
+    maxBytes: MAX_RELEASE_ARCHIVE_BYTES,
+    timeoutMs,
+    fetchBufferFn: options.fetchBufferFn,
+  });
+
+  const verification = verifyBinarySha256(archiveBuf, checksumsText, releaseAsset.assetName);
+  const binaryBuf = extractReleaseBinary(archiveBuf, releaseAsset);
+  const destPath = placePropellerGraphBinary(binaryBuf, env, { platform });
+
+  return {
+    ok: true,
+    method: 'github-release',
+    installedPath: destPath,
+    sha256: verification.sha256,
+    assetName: releaseAsset.assetName,
+  };
 }
 
 function filterWindowsPathext(pathextEnv) {
@@ -355,6 +1142,38 @@ function isAstGrepSgBinary(candidatePath, env, options = {}) {
   return /\bast-grep\b/i.test(output);
 }
 
+function detectPropellerGraphXdgBinary(env = process.env, options = {}) {
+  const safeEnv = env || {};
+  const hasExplicitXdg = getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME') !== undefined;
+  if (options.includeDefaultDirs === false && !hasExplicitXdg) {
+    return null;
+  }
+  const platform = normalizePlatform(options.platform || process.platform);
+  try {
+    const installDir = resolvePropellerGraphInstallDir(safeEnv);
+    const binNames = platform === 'win32'
+      ? ['propeller-graph.exe', 'propeller-graph']
+      : ['propeller-graph'];
+    for (const name of binNames) {
+      const candidate = path.join(installDir, name);
+      try {
+        assertNoAncestorSymlinks(candidate, 'propeller-graph binary');
+        const st = fs.lstatSync(candidate);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        if (platform !== 'win32') {
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
+        return candidate;
+      } catch {
+        // try next
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function detectToolBinary(toolId, env = process.env, options = {}) {
   const spec = TOOL_CATALOG[toolId];
   if (!spec) return null;
@@ -366,6 +1185,9 @@ function detectToolBinary(toolId, env = process.env, options = {}) {
       if (!isAstGrepSgBinary(found, env, options)) continue;
     }
     return found;
+  }
+  if (toolId === 'propeller-graph') {
+    return detectPropellerGraphXdgBinary(env, options);
   }
   return null;
 }
@@ -401,19 +1223,114 @@ function selectTargetTools({ tools = [], categories = [] } = {}) {
   return allIds.filter((id) => wantedCats.has(TOOL_CATALOG[id].category));
 }
 
+function resolvePropellerGraphInstallCommand({
+  platform = process.platform,
+  arch = process.arch,
+  managers = {},
+  enclave = false,
+  rootDir = ROOT,
+  tag = undefined,
+} = {}) {
+  const plat = normalizePlatform(platform);
+  const recipe = TOOL_INSTALL_RECIPES['propeller-graph'];
+  const resolvedRoot = path.resolve(rootDir || ROOT);
+
+  if (managers.cargo && hasLocalPropellerGraphCrate(resolvedRoot)) {
+    const cargoArgs = enclave
+      ? ['build', '--release', '--offline', '--manifest-path', 'native/propeller-graph/Cargo.toml']
+      : ['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml'];
+    return {
+      manager: 'cargo',
+      installMethod: 'cargo-local',
+      binary: managers.cargo,
+      args: cargoArgs,
+      display: `${path.basename(managers.cargo)} ${cargoArgs.join(' ')}`,
+      note: null,
+      homepage: recipe.homepage,
+    };
+  }
+
+  if (enclave) {
+    return {
+      manager: null,
+      installMethod: null,
+      enclaveBlocked: true,
+      binary: null,
+      args: [],
+      display: null,
+      note: 'Refusing network release download in --enclave offline mode (local cargo + native/propeller-graph/Cargo.toml required).',
+      homepage: recipe.homepage,
+      suggestedManagers: ['cargo'],
+    };
+  }
+
+  try {
+    const asset = getReleaseAssetForPlatform(plat, arch, { rootDir: resolvedRoot, tag });
+    return {
+      manager: 'github-release',
+      installMethod: 'github-release',
+      binary: asset.downloadUrl,
+      args: [asset.checksumsUrl],
+      display: `https download ${asset.assetName} (SHA-256 verified via ${asset.checksumsName})`,
+      note: null,
+      homepage: recipe.homepage,
+      releaseAsset: asset,
+    };
+  } catch (err) {
+    return {
+      manager: null,
+      installMethod: null,
+      binary: null,
+      args: [],
+      display: null,
+      note: `${err.message}. Install Rust/cargo or download manually: ${recipe.homepage}`,
+      homepage: recipe.homepage,
+      suggestedManagers: ['cargo'],
+    };
+  }
+}
+
 function resolveInstallCommand(toolId, {
   platform = process.platform,
+  arch = process.arch,
   managers = {},
   noSudo = false,
+  enclave = false,
+  rootDir = ROOT,
+  tag = undefined,
   isRoot = (typeof process.getuid === 'function' ? process.getuid() === 0 : false),
 } = {}) {
   const plat = normalizePlatform(platform);
+  if (toolId === 'propeller-graph') {
+    return resolvePropellerGraphInstallCommand({
+      platform: plat,
+      arch,
+      managers,
+      enclave,
+      rootDir,
+      tag,
+    });
+  }
+
   const recipe = Object.prototype.hasOwnProperty.call(TOOL_INSTALL_RECIPES, toolId)
     ? TOOL_INSTALL_RECIPES[toolId]
     : null;
   if (!recipe) return null;
-  const strategies = recipe[plat] || [];
 
+  if (enclave) {
+    return {
+      manager: null,
+      binary: null,
+      args: [],
+      display: null,
+      enclaveBlocked: true,
+      note: `Refusing network package-manager install for ${toolId} in --enclave offline mode.`,
+      homepage: recipe.homepage,
+      suggestedManagers: [...new Set((recipe[plat] || []).map((s) => s.manager))],
+    };
+  }
+
+  const strategies = recipe[plat] || [];
   for (const strat of strategies) {
     const mgrBin = managers[strat.manager];
     if (!mgrBin) continue;
@@ -497,6 +1414,9 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
 function buildInstallPlan(options = {}) {
   const env = options.env || process.env;
   const platform = normalizePlatform(options.platform || process.platform);
+  const arch = options.arch || process.arch;
+  const enclave = Boolean(options.enclave);
+  const rootDir = options.rootDir || ROOT;
   const managers = options.managers || detectPackageManagers(env, {
     platform,
     includeDefaultDirs: options.includeDefaultDirs,
@@ -515,7 +1435,16 @@ function buildInstallPlan(options = {}) {
     const installedPath = options.skipDetectInstalled
       ? null
       : detectToolBinary(id, env, { platform, includeDefaultDirs: options.includeDefaultDirs });
-    const plan = resolveInstallCommand(id, { platform, managers, noSudo, isRoot });
+    const plan = resolveInstallCommand(id, {
+      platform,
+      arch,
+      managers,
+      noSudo,
+      enclave,
+      rootDir,
+      tag: options.tag,
+      isRoot,
+    });
     return {
       id,
       category: spec.category,
@@ -526,6 +1455,8 @@ function buildInstallPlan(options = {}) {
         ? 'already-installed'
         : (plan && plan.binary ? 'install' : 'manual-required'),
       manager: plan ? plan.manager : null,
+      installMethod: plan && plan.installMethod ? plan.installMethod : null,
+      enclaveBlocked: Boolean(plan && plan.enclaveBlocked),
       binary: plan ? plan.binary : null,
       args: plan ? plan.args : [],
       command: plan ? plan.display : null,
@@ -538,6 +1469,7 @@ function buildInstallPlan(options = {}) {
   return {
     schema: SCHEMA_VERSION,
     platform,
+    enclave,
     managers: Object.keys(managers).sort(),
     totalSelected: items.length,
     alreadyInstalled: items.filter((i) => i.installed).length,
@@ -549,10 +1481,12 @@ function buildInstallPlan(options = {}) {
 
 function executeInstallPlan(plan, options = {}) {
   const dryRun = Boolean(options.dryRun);
+  const enclave = options.enclave !== undefined ? Boolean(options.enclave) : Boolean(plan && plan.enclave);
   const env = scrubChildEnv(options.env || process.env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
   const spawnFn = options.spawnFn || spawnSync;
   const failFast = Boolean(options.failFast);
   const timeoutMs = Math.max(10000, Number(options.timeoutMs) || 300000);
+  const rootDir = options.rootDir || ROOT;
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
 
   const results = [];
@@ -561,6 +1495,19 @@ function executeInstallPlan(plan, options = {}) {
       const rec = { ...item, status: 'skipped-installed', ok: true };
       results.push(rec);
       if (onProgress) onProgress(rec);
+      continue;
+    }
+    if (!dryRun && (item.enclaveBlocked || (enclave && item.manager === 'github-release'))) {
+      const rec = {
+        ...item,
+        status: 'failed',
+        ok: false,
+        exitCode: 1,
+        error: item.note || 'Refusing network release download in --enclave offline mode',
+      };
+      results.push(rec);
+      if (onProgress) onProgress(rec);
+      if (failFast) break;
       continue;
     }
     if (item.action === 'manual-required' || !item.binary) {
@@ -573,6 +1520,56 @@ function executeInstallPlan(plan, options = {}) {
       const rec = { ...item, status: 'would-install', ok: true };
       results.push(rec);
       if (onProgress) onProgress(rec);
+      continue;
+    }
+
+    if (item.id === 'propeller-graph' && (item.installMethod === 'cargo-local' || item.installMethod === 'github-release' || item.manager === 'github-release')) {
+      try {
+        const installed = item.installMethod === 'cargo-local'
+          ? installPropellerGraphFromCargo({
+              platform: plan.platform,
+              rootDir,
+              env,
+              enclave,
+              cargoBinary: item.binary,
+              timeoutMs,
+              includeDefaultDirs: options.includeDefaultDirs,
+              inheritStdio: options.inheritStdio,
+              spawnFn: options.spawnFn,
+            })
+          : installPropellerGraphFromRelease({
+              platform: plan.platform,
+              arch: options.arch || process.arch,
+              rootDir,
+              env,
+              enclave,
+              tag: options.tag,
+              timeoutMs,
+              fetchBufferFn: options.fetchBufferFn,
+            });
+        const rec = {
+          ...item,
+          installed: true,
+          installedPath: installed.installedPath,
+          status: 'installed',
+          ok: true,
+          exitCode: 0,
+          error: null,
+        };
+        results.push(rec);
+        if (onProgress) onProgress(rec);
+      } catch (err) {
+        const rec = {
+          ...item,
+          status: 'failed',
+          ok: false,
+          exitCode: 1,
+          error: String((err && err.message) || err).slice(0, 400),
+        };
+        results.push(rec);
+        if (onProgress) onProgress(rec);
+        if (failFast) break;
+      }
       continue;
     }
 
@@ -610,6 +1607,7 @@ function executeInstallPlan(plan, options = {}) {
     schema: SCHEMA_VERSION,
     platform: plan.platform,
     dryRun,
+    enclave,
     managers: plan.managers,
     summary: {
       total: plan.totalSelected,
@@ -648,6 +1646,7 @@ function parseCliArgs(argv = []) {
     checkOnly: false,
     json: false,
     noSudo: false,
+    enclave: false,
     failFast: false,
     help: false,
     platform: null,
@@ -666,6 +1665,8 @@ function parseCliArgs(argv = []) {
       opts.json = true;
     } else if (a === '--no-sudo') {
       opts.noSudo = true;
+    } else if (a === '--enclave') {
+      opts.enclave = true;
     } else if (a === '--fail-fast') {
       opts.failFast = true;
     } else if (a === '-h' || a === '--help') {
@@ -711,6 +1712,7 @@ function getUsageText() {
     '  --tools <id[,id...]>            Install specific tool IDs only (comma-separated)',
     '  --platform <darwin|linux|win32> Override OS target for --dry-run inspection',
     '  --no-sudo                       Skip Linux root package managers (use user-space managers only)',
+    '  --enclave                       Enforce offline enclave mode (refuse network release downloads)',
     '  --fail-fast                     Stop on first install failure (default: continue remaining tools)',
     '  --json                          Output machine-readable JSON summary',
     '  -h, --help                      Show this help text',
@@ -736,6 +1738,7 @@ function formatReportJson(report) {
     schema: report.schema,
     platform: report.platform,
     dryRun: report.dryRun,
+    enclave: Boolean(report.enclave),
     managers: report.managers,
     summary: report.summary,
     results: (report.results || []).map((r) => ({
@@ -791,6 +1794,7 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
       categories: opts.categories,
       tools: opts.tools,
       noSudo: opts.noSudo,
+      enclave: opts.enclave,
     });
   } catch (err) {
     if (opts.json) {
@@ -811,6 +1815,7 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
   try {
     report = executeInstallPlan(plan, {
       dryRun: opts.dryRun,
+      enclave: opts.enclave,
       failFast: opts.failFast,
       inheritStdio: !opts.json && !opts.dryRun,
       onProgress: (rec) => {
@@ -824,7 +1829,7 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
         } else if (rec.status === 'manual-required') {
           stdout.write(`  [manual]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.note}\n`);
         } else {
-          stdout.write(`  [failed]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.command} -> ${rec.error || `exit ${rec.exitCode}`}\n`);
+          stdout.write(`  [failed]  ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) ${rec.command || 'blocked'} -> ${rec.error || `exit ${rec.exitCode}`}\n`);
         }
       },
     });
@@ -849,8 +1854,8 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
     );
     if (!opts.dryRun && s.installed > 0) {
       const hint = plan.platform === 'win32'
-        ? 'Ensure %USERPROFILE%\\.cargo\\bin, %USERPROFILE%\\AppData\\Roaming\\npm, and %USERPROFILE%\\scoop\\shims are on PATH.'
-        : 'Ensure ~/.local/bin and ~/.cargo/bin are on PATH, then run `npm run check:tools` to verify.';
+        ? 'Ensure %XDG_CONFIG_HOME%\\propellerhead\\bin, %USERPROFILE%\\.cargo\\bin, %USERPROFILE%\\AppData\\Roaming\\npm, and %USERPROFILE%\\scoop\\shims are on PATH.'
+        : 'Ensure ~/.config/propellerhead/bin, ~/.local/bin, and ~/.cargo/bin are on PATH, then run `npm run check:tools` to verify.';
       stdout.write(`Tip: ${hint}\n`);
     }
   }
@@ -868,6 +1873,8 @@ if (require.main === module) {
 module.exports = {
   SCHEMA_VERSION,
   MAX_JSON_BYTES,
+  MAX_RELEASE_BINARY_BYTES,
+  ALLOWED_RELEASE_HOSTS,
   TOOL_CATALOG,
   TOOL_INSTALL_RECIPES,
   PACKAGE_MANAGER_BINARIES,
@@ -875,12 +1882,23 @@ module.exports = {
   ALLOWED_WIN_PATHEXT,
   SCRUBBED_ENV_KEYS,
   EXTRA_PM_SCRUB_KEYS,
+  resolvePropellerGraphInstallDir,
+  getReleaseAssetForPlatform,
+  parseSha256Sums,
+  verifyBinarySha256,
+  extractReleaseBinary,
+  fetchHttpsBufferAsync,
+  fetchHttpsBufferSync,
+  placePropellerGraphBinary,
+  installPropellerGraphFromCargo,
+  installPropellerGraphFromRelease,
   filterWindowsPathext,
   scrubChildEnv,
   findExecutable,
   detectPackageManagers,
   detectToolBinary,
   normalizePlatform,
+  normalizeArch,
   selectTargetTools,
   resolveInstallCommand,
   resolveWindowsSafeInvocation,
