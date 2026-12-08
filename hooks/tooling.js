@@ -1,12 +1,17 @@
 'use strict';
 
 // Shared tri-state tooling policy resolver, standalone persister, and environment-validated
-// runtime probe for SlopTimize (`st`) and PropellerGraph (`propeller-graph`) graph navigation.
+// runtime probe for SlopTimize (`st`) and CrewGraph (`crew-graph`) graph navigation.
 // Zero dependencies; symlink-hardened and fail-closed.
 
 const fs = require('fs');
 const path = require('path');
 const { getHomeDir, resolveCrewConfigDir } = require('./ensemble');
+const {
+  GRAPH_STORE_CANDIDATES,
+  resolveCrewGraphBin,
+  resolveEffectiveGraphOwnership,
+} = require('../lib/graph-owner');
 const {
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
@@ -295,68 +300,49 @@ function isNonSymlinkFile(targetPath) {
   }
 }
 
-function isRegularExecutableNoSymlink(candidatePath) {
-  if (typeof candidatePath !== 'string' || !candidatePath.trim() || CONTROL_CHAR_RE.test(candidatePath)) {
-    return false;
-  }
-  try {
-    const resolved = path.resolve(candidatePath);
-    assertNoAncestorSymlinks(resolved, 'propeller-graph binary');
-    const st = fs.lstatSync(resolved);
-    if (st.isSymbolicLink() || !st.isFile()) return false;
-    if (process.platform !== 'win32') {
-      fs.accessSync(resolved, fs.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function findPropellerGraphExecutable(env = process.env) {
-  const safeEnv = env || process.env;
-  const fromPath = findExecutableOnPath('propeller-graph', safeEnv);
-  if (fromPath) return fromPath;
-
-  const rawXdg = String(getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME') || '').trim();
-  const home = getHomeDir(safeEnv);
-  const configBase = rawXdg || (home ? path.join(home, '.config') : '');
-  if (!configBase || CONTROL_CHAR_RE.test(configBase)) return null;
-
-  const binDir = path.join(configBase, 'propellerhead', 'bin');
-  const binNames = process.platform === 'win32'
-    ? ['propeller-graph.exe', 'propeller-graph']
-    : ['propeller-graph'];
-  for (const binName of binNames) {
-    const candidate = path.join(binDir, binName);
-    if (isRegularExecutableNoSymlink(candidate)) {
-      return path.resolve(candidate);
-    }
-  }
-  return null;
+function findCrewGraphExecutable(env = process.env) {
+  return resolveCrewGraphBin(env || process.env);
 }
 
 function probeWorktreeTooling(cwd = process.cwd(), env = process.env) {
   const safeEnv = env || process.env;
   const safeCwd = cwd || process.cwd();
   const hasSt = Boolean(findExecutableOnPath('st', safeEnv));
-  const hasPropellerGraph = Boolean(findPropellerGraphExecutable(safeEnv));
+  const hasCrewGraph = Boolean(findCrewGraphExecutable(safeEnv));
 
-  const graphOutDir = path.join(safeCwd, '.propellerhead-graph');
-  const graphFile = path.join(graphOutDir, 'graph.json');
-  const hasWorktreeGraph = isNonSymlinkDir(graphOutDir) && isNonSymlinkFile(graphFile);
+  let hasWorktreeGraph = false;
+  let worktreeGraphPath = null;
+  for (const cand of GRAPH_STORE_CANDIDATES) {
+    const graphFile = path.join(safeCwd, ...cand.rel.split('/'));
+    const graphOutDir = path.dirname(graphFile);
+    if (isNonSymlinkDir(graphOutDir) && isNonSymlinkFile(graphFile)) {
+      hasWorktreeGraph = true;
+      worktreeGraphPath = cand.rel;
+      break;
+    }
+  }
+
+  let ownedByFlashmob = false;
+  try {
+    const ownership = resolveEffectiveGraphOwnership(safeCwd, { env: safeEnv });
+    ownedByFlashmob = Boolean(ownership && ownership.ownedByFlashmob);
+  } catch {
+    ownedByFlashmob = false;
+  }
 
   const hasSloptimizeDir = isNonSymlinkDir(path.join(safeCwd, '.sloptimize'));
   const hasSlopServerEnv = Boolean(safeEnv && String(safeEnv.SLOP_SERVER_URL || '').trim());
 
   const isGraphReady =
     (hasSt && (hasWorktreeGraph || hasSloptimizeDir || hasSlopServerEnv)) ||
-    (hasPropellerGraph && hasWorktreeGraph);
+    (hasCrewGraph && hasWorktreeGraph);
 
   return {
     hasSt,
-    hasPropellerGraph,
+    hasCrewGraph,
     hasWorktreeGraph,
+    worktreeGraphPath,
+    ownedByFlashmob,
     hasSloptimizeDir,
     hasSlopServerEnv,
     isGraphReady,
@@ -397,7 +383,7 @@ function resolveRuntimeToolingState(cwd = process.cwd(), env = process.env) {
   const graphActive =
     !graphDisabled &&
     (graphNavigationMode === 'enabled'
-      ? probe.hasSt || probe.hasPropellerGraph || String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1'
+      ? probe.hasSt || probe.hasCrewGraph || String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1'
       : probe.isGraphReady || String(safeEnv.CREW_GRAPH_NAVIGATION_ENABLED || '').trim() === '1');
 
   const sloptimizePromptPath = sloptimizeActive
@@ -450,11 +436,12 @@ function formatStandaloneToolingContext(cwd = process.cwd(), env = process.env) 
   } else if (state.graphActive) {
     const caps = [];
     if (state.probe.hasSt) caps.push('st');
-    if (state.probe.hasPropellerGraph && (state.probe.hasWorktreeGraph || state.graphNavigationMode === 'enabled')) {
-      caps.push('propeller-graph');
+    if (state.probe.hasCrewGraph && (state.probe.hasWorktreeGraph || state.graphNavigationMode === 'enabled')) {
+      caps.push('crew-graph');
     }
+    const meta = [...(caps.length ? [caps.join('+')] : []), ...(state.probe.ownedByFlashmob ? ['owner=crew-flashmob read-only'] : [])];
     lines.push(
-      `- Graph Navigation: active (mode=${state.graphNavigationMode}${caps.length ? `, ${caps.join('+')}` : ''}); lazy-load $CREW_GRAPH_NAVIGATION_PROMPT (or prompts/graph-navigation.md) only for cross-file symbol/caller/flow tasks.`
+      `- Graph Navigation: active (mode=${state.graphNavigationMode}${meta.length ? `, ${meta.join(', ')}` : ''}); lazy-load $CREW_GRAPH_NAVIGATION_PROMPT (or prompts/graph-navigation.md) only for cross-file symbol/caller/flow tasks.`
     );
   } else if (state.graphNavigationMode === 'enabled') {
     lines.push('- Graph Navigation: unavailable (graph binaries not found on PATH); use ordinary search/reads.');
@@ -476,7 +463,7 @@ module.exports = {
   resolveToolingIntegrationOptions,
   persistStandaloneToolingConfig,
   findExecutableOnPath,
-  findPropellerGraphExecutable,
+  findCrewGraphExecutable,
   probeWorktreeTooling,
   resolveRuntimeToolingState,
   formatStandaloneToolingContext,

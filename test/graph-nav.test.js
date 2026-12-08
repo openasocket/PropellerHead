@@ -9,7 +9,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const { parseCliArgs, syncAllHarnesses } = require('../scripts/install-all');
 const {
   toolingConfigPath,
-  findPropellerGraphExecutable,
+  findCrewGraphExecutable,
   probeWorktreeTooling,
   resolveRuntimeToolingState,
   formatStandaloneToolingContext,
@@ -69,8 +69,8 @@ test('standalone instructions enforce <=4-line validate-environment-first lazy-l
   }
 
   const requiredGraphTokens = [
-    'command -v st propeller-graph',
-    'test -f .propellerhead-graph/graph.json',
+    'command -v st crew-graph',
+    'test -f .crew/graph.json',
     'st graph stats',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
@@ -100,6 +100,7 @@ test('standalone instructions enforce <=4-line validate-environment-first lazy-l
     const content = readText(nonCodeRel);
     assert.ok(!content.includes('graph-navigation.md'), `${nonCodeRel} must not include graph-navigation.md`);
     assert.ok(!content.includes('sloptimize.md'), `${nonCodeRel} must not include sloptimize.md`);
+    assert.ok(!content.includes('crew-graph'), `${nonCodeRel} must not include crew-graph`);
     assert.ok(!content.includes('propeller-graph'), `${nonCodeRel} must not include propeller-graph`);
     assert.ok(
       !new RegExp(forbiddenLegacyTool, 'i').test(content),
@@ -303,12 +304,12 @@ test('(c) environment-validated lazy-load for both sloptimize and graph-navigati
     const graphRepo = path.join(sandbox, 'repo-with-graph');
     const emptyRepo = path.join(sandbox, 'repo-empty');
 
-    for (const d of [fakeHome, xdgDir, crewDir, stateDir, binDir, promptsDir, path.join(graphRepo, '.propellerhead-graph'), emptyRepo]) {
+    for (const d of [fakeHome, xdgDir, crewDir, stateDir, binDir, promptsDir, path.join(graphRepo, '.crew'), emptyRepo]) {
       fs.mkdirSync(d, { recursive: true });
     }
     writeExecutableStub(binDir, 'st');
-    const pathGraphBin = writeExecutableStub(binDir, 'propeller-graph');
-    fs.writeFileSync(path.join(graphRepo, '.propellerhead-graph', 'graph.json'), '{"nodes":[]}');
+    const pathGraphBin = writeExecutableStub(binDir, 'crew-graph');
+    fs.writeFileSync(path.join(graphRepo, '.crew', 'graph.json'), '{"nodes":[]}');
 
     const stPrompt = path.join(promptsDir, 'sloptimize.md');
     const gnPrompt = path.join(promptsDir, 'graph-navigation.md');
@@ -326,14 +327,15 @@ test('(c) environment-validated lazy-load for both sloptimize and graph-navigati
       CREW_GRAPH_NAVIGATION_PROMPT: gnPrompt,
     };
 
-    // 1. auto + st & propeller-graph on PATH + .propellerhead-graph/graph.json -> both active and prompt paths resolved
+    // 1. auto + st & crew-graph on PATH + .crew/graph.json -> both active and prompt paths resolved
     const readyEnv = { ...baseEnv, PATH: binDir };
-    assert.strictEqual(findPropellerGraphExecutable(readyEnv), pathGraphBin);
+    assert.strictEqual(findCrewGraphExecutable(readyEnv), pathGraphBin);
     const readyState = resolveRuntimeToolingState(graphRepo, readyEnv);
     assert.strictEqual(readyState.sloptimizeActive, true);
     assert.strictEqual(readyState.graphActive, true);
-    assert.strictEqual(readyState.probe.hasPropellerGraph, true);
+    assert.strictEqual(readyState.probe.hasCrewGraph, true);
     assert.strictEqual(readyState.probe.hasWorktreeGraph, true);
+    assert.strictEqual(readyState.probe.ownedByFlashmob, false);
     assert.strictEqual(readyState.sloptimizePromptPath, stPrompt);
     assert.strictEqual(readyState.graphNavigationPromptPath, gnPrompt);
 
@@ -348,41 +350,49 @@ test('(c) environment-validated lazy-load for both sloptimize and graph-navigati
     assert.ok(readyCtx.includes('SlopTimize (st): active'), 'SessionStart must activate SlopTimize when st is present');
     assert.ok(readyCtx.includes('$CREW_SLOPTIMIZE_PROMPT'), 'SessionStart must emit lazy-load $CREW_SLOPTIMIZE_PROMPT hint');
     assert.ok(readyCtx.includes('Graph Navigation: active'), 'SessionStart must activate Graph Navigation when graph is present');
-    assert.ok(readyCtx.includes('propeller-graph'), 'SessionStart must advertise propeller-graph capability');
+    assert.ok(readyCtx.includes('crew-graph'), 'SessionStart must advertise crew-graph capability');
     assert.ok(readyCtx.includes('$CREW_GRAPH_NAVIGATION_PROMPT'), 'SessionStart must emit lazy-load $CREW_GRAPH_NAVIGATION_PROMPT hint');
     assert.ok(!readyCtx.includes(sandbox), 'SessionStart output must never leak raw host temp/prompt paths (INV-13)');
 
-    // 1b. auto + propeller-graph in $XDG_CONFIG_HOME/propellerhead/bin/propeller-graph (empty PATH) -> detected & active
-    const xdgBinDir = path.join(xdgDir, 'propellerhead', 'bin');
+    // 1b. auto + crew-graph in $XDG_CONFIG_HOME/crew/bin/crew-graph (empty PATH) -> detected & active
+    const xdgBinDir = path.join(xdgDir, 'crew', 'bin');
     fs.mkdirSync(xdgBinDir, { recursive: true });
-    const xdgGraphBin = path.join(xdgBinDir, process.platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph');
+    const xdgGraphBin = path.join(xdgBinDir, process.platform === 'win32' ? 'crew-graph.exe' : 'crew-graph');
     fs.writeFileSync(xdgGraphBin, process.platform === 'win32' ? 'MZ' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     if (process.platform !== 'win32') fs.chmodSync(xdgGraphBin, 0o755);
 
     const xdgOnlyEnv = { ...baseEnv, PATH: '' };
-    assert.strictEqual(findPropellerGraphExecutable(xdgOnlyEnv), path.resolve(xdgGraphBin));
+    assert.strictEqual(findCrewGraphExecutable(xdgOnlyEnv), path.resolve(xdgGraphBin));
     const xdgProbe = probeWorktreeTooling(graphRepo, xdgOnlyEnv);
     assert.strictEqual(xdgProbe.hasSt, false);
-    assert.strictEqual(xdgProbe.hasPropellerGraph, true);
+    assert.strictEqual(xdgProbe.hasCrewGraph, true);
     assert.strictEqual(xdgProbe.hasWorktreeGraph, true);
     assert.strictEqual(xdgProbe.isGraphReady, true);
     const xdgState = resolveRuntimeToolingState(graphRepo, xdgOnlyEnv);
     assert.strictEqual(xdgState.sloptimizeActive, false);
     assert.strictEqual(xdgState.graphActive, true);
     assert.strictEqual(xdgState.graphNavigationPromptPath, gnPrompt);
-    assert.match(formatStandaloneToolingContext(graphRepo, xdgOnlyEnv), /Graph Navigation: active \(mode=auto, propeller-graph\)/);
+    assert.match(formatStandaloneToolingContext(graphRepo, xdgOnlyEnv), /Graph Navigation: active \(mode=auto, crew-graph\)/);
 
-    // 1c. Symlinked $XDG_CONFIG_HOME/propellerhead/bin/propeller-graph is rejected fail-closed
+    // 1b2. CrewFlashMob ownership surfaces read-only owner hint in SessionStart/tooling context
+    fs.writeFileSync(path.join(crewDir, 'graph-owner.json'), JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob' }));
+    assert.match(
+      formatStandaloneToolingContext(graphRepo, xdgOnlyEnv),
+      /Graph Navigation: active \(mode=auto, crew-graph, owner=crew-flashmob read-only\)/
+    );
+    fs.unlinkSync(path.join(crewDir, 'graph-owner.json'));
+
+    // 1c. Symlinked $XDG_CONFIG_HOME/crew/bin/crew-graph is rejected fail-closed
     const symXdg = path.join(sandbox, 'xdg-symlink');
-    const symXdgBinDir = path.join(symXdg, 'propellerhead', 'bin');
+    const symXdgBinDir = path.join(symXdg, 'crew', 'bin');
     fs.mkdirSync(symXdgBinDir, { recursive: true });
     fs.symlinkSync(
       xdgGraphBin,
-      path.join(symXdgBinDir, process.platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph')
+      path.join(symXdgBinDir, process.platform === 'win32' ? 'crew-graph.exe' : 'crew-graph')
     );
     const symXdgEnv = { ...baseEnv, XDG_CONFIG_HOME: symXdg, PATH: '' };
-    assert.strictEqual(findPropellerGraphExecutable(symXdgEnv), null);
-    assert.strictEqual(probeWorktreeTooling(graphRepo, symXdgEnv).hasPropellerGraph, false);
+    assert.strictEqual(findCrewGraphExecutable(symXdgEnv), null);
+    assert.strictEqual(probeWorktreeTooling(graphRepo, symXdgEnv).hasCrewGraph, false);
 
     // Clean up xdgGraphBin before testing completely unconfigured empty-PATH state
     fs.unlinkSync(xdgGraphBin);
@@ -424,12 +434,12 @@ test('(d) clean opt-out (disabled, ST_DISABLED=1, and st absent) suppresses st p
     const promptsDir = path.join(sandbox, 'prompts');
     const graphRepo = path.join(sandbox, 'repo');
 
-    for (const d of [fakeHome, xdgDir, crewDir, stateDir, binDir, promptsDir, path.join(graphRepo, '.propellerhead-graph')]) {
+    for (const d of [fakeHome, xdgDir, crewDir, stateDir, binDir, promptsDir, path.join(graphRepo, '.crew')]) {
       fs.mkdirSync(d, { recursive: true });
     }
     writeExecutableStub(binDir, 'st');
-    writeExecutableStub(binDir, 'propeller-graph');
-    fs.writeFileSync(path.join(graphRepo, '.propellerhead-graph', 'graph.json'), '{"nodes":[]}');
+    writeExecutableStub(binDir, 'crew-graph');
+    fs.writeFileSync(path.join(graphRepo, '.crew', 'graph.json'), '{"nodes":[]}');
     const stPrompt = path.join(promptsDir, 'sloptimize.md');
     const gnPrompt = path.join(promptsDir, 'graph-navigation.md');
     fs.writeFileSync(stPrompt, '# SlopTimize\n');
@@ -513,6 +523,10 @@ test('(e) zero eager full-guide prompt bloat or hardcoded local user paths in re
     'propeller-graph explain',
     'propeller-graph path',
     'propeller-graph scan',
+    'crew-graph query',
+    'crew-graph explain',
+    'crew-graph path',
+    'crew-graph scan',
     `${legacyGraphTool} query`,
     `${legacyGraphTool} explain`,
     `${legacyGraphTool} path`,
@@ -564,7 +578,7 @@ test('(e) zero eager full-guide prompt bloat or hardcoded local user paths in re
   }
 });
 
-test('.gitignore protects /.propellerhead-graph/, /native/propeller-graph/target/, and /.sloptimize/ while keeping ordinary source files tracked', () => {
+test('.gitignore protects /.crew/graph.json, /.propellerhead-graph/, and /.sloptimize/ while keeping .crew/sparks.example.yaml and ordinary source files tracked', () => {
   const gitignorePath = path.join(ROOT, '.gitignore');
   assert.strictEqual(fs.existsSync(gitignorePath), true, '.gitignore must exist');
 
@@ -574,8 +588,8 @@ test('.gitignore protects /.propellerhead-graph/, /native/propeller-graph/target
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
 
+  assert.ok(lines.includes('/.crew/graph.json'), '.gitignore must contain /.crew/graph.json');
   assert.ok(lines.includes('/.propellerhead-graph/'), '.gitignore must contain /.propellerhead-graph/');
-  assert.ok(lines.includes('/native/propeller-graph/target/'), '.gitignore must contain /native/propeller-graph/target/');
   assert.ok(lines.includes('/.sloptimize/'), '.gitignore must contain /.sloptimize/');
 
   const tmpRepo = tmpDir('ph-gitignore-');
@@ -583,14 +597,17 @@ test('.gitignore protects /.propellerhead-graph/, /native/propeller-graph/target
     execFileSync('git', ['init', '-q'], { cwd: tmpRepo });
     fs.copyFileSync(gitignorePath, path.join(tmpRepo, '.gitignore'));
 
+    const ignoredCrewGraph = spawnSync('git', ['check-ignore', '-q', '.crew/graph.json'], { cwd: tmpRepo });
+    assert.strictEqual(ignoredCrewGraph.status, 0, '.crew/graph.json must be gitignored');
+
+    const trackedSparks = spawnSync('git', ['check-ignore', '-q', '.crew/sparks.example.yaml'], { cwd: tmpRepo });
+    assert.strictEqual(trackedSparks.status, 1, '.crew/sparks.example.yaml must NOT be ignored');
+
     const ignoredGraph = spawnSync('git', ['check-ignore', '-q', '.propellerhead-graph/graph.json'], { cwd: tmpRepo });
     assert.strictEqual(ignoredGraph.status, 0, '.propellerhead-graph/graph.json must be gitignored');
 
     const ignoredDir = spawnSync('git', ['check-ignore', '-q', '.propellerhead-graph/'], { cwd: tmpRepo });
     assert.strictEqual(ignoredDir.status, 0, '.propellerhead-graph/ must be gitignored');
-
-    const ignoredRustTarget = spawnSync('git', ['check-ignore', '-q', 'native/propeller-graph/target/release/propeller-graph'], { cwd: tmpRepo });
-    assert.strictEqual(ignoredRustTarget.status, 0, 'native/propeller-graph/target/ must be gitignored');
 
     const ignoredSloptimizeDir = spawnSync('git', ['check-ignore', '-q', '.sloptimize/'], { cwd: tmpRepo });
     assert.strictEqual(ignoredSloptimizeDir.status, 0, '.sloptimize/ must be gitignored');

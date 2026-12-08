@@ -319,12 +319,11 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     'engine/observability-mcp.js',
   ];
   assert.deepStrictEqual(persona.tooling.engine, EXPECTED_ENGINES);
-  assert.strictEqual(persona.tooling.nativeGraph, 'native/propeller-graph');
+  assert.strictEqual(persona.tooling.graphTool, 'crew-graph');
 
   const realRoot = fs.realpathSync(ROOT);
   const toolingPathEntries = [
     ...persona.tooling.engine.map((val, idx) => ({ field: `engine[${idx}]`, val, expectDir: false })),
-    { field: 'nativeGraph', val: persona.tooling.nativeGraph, expectDir: true },
     { field: 'toolInstaller', val: persona.tooling.toolInstaller, expectDir: false },
   ];
   for (const { field, val, expectDir } of toolingPathEntries) {
@@ -416,7 +415,6 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
     const seedToolingFiles = (targetRoot) => {
       fs.mkdirSync(path.join(targetRoot, 'engine'), { recursive: true });
       fs.mkdirSync(path.join(targetRoot, 'scripts'), { recursive: true });
-      fs.mkdirSync(path.join(targetRoot, 'native', 'propeller-graph'), { recursive: true });
       for (const engRel of EXPECTED_ENGINES) {
         fs.writeFileSync(path.join(targetRoot, engRel), '// engine\n', 'utf8');
       }
@@ -473,16 +471,18 @@ test('crew-persona.json tooling paths are relative, repo-contained, and stripped
       fs.writeFileSync(path.join(symRoot, 'crew-persona.json'), JSON.stringify(persona, null, 2), 'utf8');
       assert.throws(() => loadAndValidatePersonaManifest(symRoot), /symlink|within repo root/i);
 
-      // Reject symlinked or traversal nativeGraph paths
-      const badNativeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-native-'));
-      badRoots.push(badNativeRoot);
-      seedToolingFiles(badNativeRoot);
-      fs.rmSync(path.join(badNativeRoot, 'native', 'propeller-graph'), { recursive: true, force: true });
-      const outsideNativeDir = path.join(tmpHome, 'outside-native-graph');
-      fs.mkdirSync(outsideNativeDir, { recursive: true });
-      fs.symlinkSync(outsideNativeDir, path.join(badNativeRoot, 'native', 'propeller-graph'));
-      fs.writeFileSync(path.join(badNativeRoot, 'crew-persona.json'), JSON.stringify(persona, null, 2), 'utf8');
-      assert.throws(() => loadAndValidatePersonaManifest(badNativeRoot), /symlink|within repo root/i);
+      // Reject invalid or traversal graphTool identifiers
+      for (const badGraphTool of ['../crew-graph', 'openasocket/crew-graph', '']) {
+        const badGraphRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-bad-gt-'));
+        badRoots.push(badGraphRoot);
+        seedToolingFiles(badGraphRoot);
+        fs.writeFileSync(
+          path.join(badGraphRoot, 'crew-persona.json'),
+          JSON.stringify({ ...persona, tooling: { ...persona.tooling, graphTool: badGraphTool } }, null, 2),
+          'utf8'
+        );
+        assert.throws(() => loadAndValidatePersonaManifest(badGraphRoot), /graphTool/);
+      }
 
       // Allowlist drop-in stripping drops any unknown top-level field
       const extraRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-ctx-extra-'));

@@ -575,7 +575,7 @@ test('Tier 3 Benchmark: 300-node architecture graph processes in <= 500 ms with 
 
   const rawGraphJson = JSON.stringify({ nodes, edges, communities, cohesion_scores: cohesion });
   const rawGraphBytes = Buffer.byteLength(rawGraphJson, 'utf8');
-  writeFiles(tmp, { '.propellerhead-graph/graph.json': rawGraphJson });
+  writeFiles(tmp, { '.crew/graph.json': rawGraphJson });
 
   const t0 = performance.now();
   const audit = auditArchitecture({

@@ -65,6 +65,7 @@ const IGNORED_DIRS = new Set([
   '.maestro',
   '.ai-audit',
   '.propellerhead-graph',
+  'rustygraphify-out',
   '.sloptimize',
   '.crew',
   'target',

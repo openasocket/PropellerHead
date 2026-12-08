@@ -1,8 +1,9 @@
 'use strict';
 
-// Compact CLI bridge for the native `propeller-graph` binary.
-// Validates --root, .propellerhead-graph, and --out against symlinks/traversal,
-// invokes `propeller-graph` shell-free via runSafeCli, enforces <= 8192-byte UTF-8 JSON,
+// Compact CLI bridge for the standalone `crew-graph` binary (openasocket/crew-graph).
+// Validates --root, .crew/graph.json (and legacy fallback stores), and --out against symlinks/traversal,
+// enforces Option A solo-persona -> crew-flashmob ownership deferral (`--owner propellerhead --respect-owner`),
+// invokes `crew-graph` shell-free via runSafeCli, enforces <= 8192-byte UTF-8 JSON,
 // and returns structured static-node / install guidance when the binary is absent.
 
 const path = require('path');
@@ -21,8 +22,18 @@ const {
 const {
   DEFAULT_GRAPH_REL,
   MAX_TOP,
-  resolvePropellerGraphBin,
 } = require('./arch-audit');
+const {
+  PERSONA_GRAPH_OWNER,
+  FLASHMOB_OWNER,
+  CREW_GRAPH_REPO,
+  CREW_GRAPH_STORE_POSIX,
+  GRAPH_STORE_CANDIDATES,
+  FLASHMOB_REFRESH_COMMAND,
+  FLASHMOB_BUILD_COMMAND,
+  resolveEffectiveGraphOwnership,
+  resolveCrewGraphBin,
+} = require('../lib/graph-owner');
 
 const SCHEMA_VERSION = 'propellerhead.graph-query.v1';
 const DEFAULT_BLAST_DEPTH = 3;
@@ -54,9 +65,11 @@ function validateRootDir(rawRoot) {
     throw new Error(`Invalid root directory: ${resolvedRoot}`);
   }
 
-  const defaultGraphPath = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
-  assertNoAncestorSymlinks(defaultGraphPath, 'graph.json', resolvedRoot);
-  assertNotSymlinkIfExists(defaultGraphPath, 'graph.json');
+  for (const cand of GRAPH_STORE_CANDIDATES) {
+    const candidatePath = path.join(resolvedRoot, ...cand.rel.split('/'));
+    assertNoAncestorSymlinks(candidatePath, 'graph.json', resolvedRoot);
+    assertNotSymlinkIfExists(candidatePath, 'graph.json');
+  }
 
   return resolvedRoot;
 }
@@ -74,8 +87,7 @@ function validateOutPath(rawOut, resolvedRoot) {
     throw new Error(`Refusing --out path escaping root: ${rawOut}`);
   }
   const relPosix = rel.replace(/\\/g, '/');
-  const graphRelPosix = DEFAULT_GRAPH_REL.replace(/\\/g, '/');
-  if (relPosix === graphRelPosix) {
+  if (GRAPH_STORE_CANDIDATES.some((cand) => cand.rel === relPosix)) {
     throw new Error(`Refusing --out overwriting internal graph store: ${relPosix}`);
   }
   assertNoAncestorSymlinks(resolvedOut, 'out path', resolvedRoot);
@@ -113,18 +125,44 @@ function buildFallbackGuidancePayload(opts) {
   return {
     ok: false,
     available: false,
+    deferred: false,
     fallback: true,
     schema: SCHEMA_VERSION,
     command: opts.command,
     ...(opts.target ? { target: opts.target } : {}),
     enclave: Boolean(opts.enclave),
-    error: 'propeller-graph binary is not installed or not on PATH',
+    ...(opts.ownedByFlashmob ? { owner: FLASHMOB_OWNER, ownedByFlashmob: true } : {}),
+    error: 'crew-graph binary is not installed or not on PATH',
     guidance: {
       installCommand: 'npm run install:tools',
+      repo: CREW_GRAPH_REPO,
       fallbackCommand: 'node engine/arch-audit.js --json',
       fallbackSource: 'static-node',
-      detail:
-        'Run `node engine/arch-audit.js --json` for pure-Node static-node dependency analysis, or install the native binary with `npm run install:tools`.',
+      ...(opts.ownedByFlashmob ? { refreshCommand: FLASHMOB_REFRESH_COMMAND } : {}),
+      detail: opts.ownedByFlashmob
+        ? `Run \`node engine/arch-audit.js --json\` for pure-Node static-node dependency analysis, or run \`${FLASHMOB_REFRESH_COMMAND}\` via CrewFlashMob.`
+        : `Run \`node engine/arch-audit.js --json\` for pure-Node static-node dependency analysis, or install crew-graph (${CREW_GRAPH_REPO}) with \`npm run install:tools\`.`,
+    },
+  };
+}
+
+function buildDeferredOwnershipPayload(opts) {
+  return {
+    ok: true,
+    available: true,
+    deferred: true,
+    fallback: false,
+    schema: SCHEMA_VERSION,
+    command: 'build',
+    owner: FLASHMOB_OWNER,
+    ownedByFlashmob: true,
+    reason: 'owned-by-crew-flashmob',
+    graphPath: CREW_GRAPH_STORE_POSIX,
+    enclave: Boolean(opts.enclave),
+    guidance: {
+      refreshCommand: FLASHMOB_REFRESH_COMMAND,
+      buildCommand: FLASHMOB_BUILD_COMMAND,
+      detail: `Graph is owned by ${FLASHMOB_OWNER} (${CREW_GRAPH_STORE_POSIX}); run \`${FLASHMOB_REFRESH_COMMAND}\` to update.`,
     },
   };
 }
@@ -176,13 +214,51 @@ function queryGraph(options = {}) {
   const validatedOut = options.outPath ? validateOutPath(options.outPath, resolvedRoot) : null;
   const maxCompactBytes = options.maxBytes !== undefined ? options.maxBytes : MAX_OUTPUT_BYTES;
   const env = options.env || process.env;
-  const propellerBin = resolvePropellerGraphBin(env, resolvedRoot);
+  const ownership = resolveEffectiveGraphOwnership(resolvedRoot, {
+    env,
+    crewConfigDir: options.crewConfigDir,
+  });
+  const crewBin = resolveCrewGraphBin(env);
 
-  if (!propellerBin) {
+  if (ownership.ownedByFlashmob && command === 'build') {
+    const deferredReport = buildDeferredOwnershipPayload({
+      enclave: Boolean(options.enclave),
+    });
+    let overflowResult = null;
+    if (validatedOut) {
+      overflowResult = writeOverflowArtifact(validatedOut.resolvedOut, deferredReport, resolvedRoot, {
+        prefix: 'graph-query',
+      });
+    }
+    const compacted = compactPayload(
+      overflowResult ? { ...deferredReport, fullReportPath: overflowResult.relativePath } : deferredReport,
+      {
+        maxBytes: maxCompactBytes,
+        rootDir: resolvedRoot,
+        fullReportPath: overflowResult ? overflowResult.relativePath : null,
+        trailingNewline: true,
+      }
+    );
+    return {
+      rawReport: deferredReport,
+      compact: compacted.data,
+      json: compacted.json,
+      bytes: compacted.bytes,
+      truncated: compacted.truncated,
+      fullReportPath: overflowResult ? overflowResult.relativePath : compacted.fullReportPath,
+      available: true,
+      deferred: true,
+      fallback: false,
+      binary: crewBin,
+    };
+  }
+
+  if (!crewBin) {
     const fallbackReport = buildFallbackGuidancePayload({
       command,
       target: validatedTarget,
       enclave: Boolean(options.enclave),
+      ownedByFlashmob: ownership.ownedByFlashmob,
     });
     let overflowResult = null;
     if (validatedOut) {
@@ -207,6 +283,7 @@ function queryGraph(options = {}) {
       truncated: compacted.truncated,
       fullReportPath: overflowResult ? overflowResult.relativePath : compacted.fullReportPath,
       available: false,
+      deferred: false,
       fallback: true,
       binary: null,
     };
@@ -216,7 +293,7 @@ function queryGraph(options = {}) {
   if (validatedTarget !== null) {
     cliArgs.push(validatedTarget);
   }
-  cliArgs.push('--root', resolvedRoot);
+  cliArgs.push('--root', resolvedRoot, '--owner', PERSONA_GRAPH_OWNER, '--respect-owner');
   if (command === 'blast-radius' && depth !== undefined) {
     cliArgs.push('--depth', String(depth));
   }
@@ -236,7 +313,7 @@ function queryGraph(options = {}) {
       ? Math.min(MAX_TIMEOUT_MS, Math.max(100, Math.floor(Number(options.timeoutMs))))
       : DEFAULT_TIMEOUT_MS;
 
-  const res = runSafeCli(propellerBin, cliArgs, {
+  const res = runSafeCli(crewBin, cliArgs, {
     cwd: resolvedRoot,
     env,
     enclave: Boolean(options.enclave),
@@ -246,10 +323,10 @@ function queryGraph(options = {}) {
   if (!res.ok) {
     const detail = (res.stderr || res.error || '').trim();
     const reason = res.timedOut ? 'timed out' : `exit ${res.status ?? 'error'}`;
-    throw new Error(detail ? `propeller-graph ${command} failed (${reason}): ${detail}` : `propeller-graph ${command} failed (${reason})`);
+    throw new Error(detail ? `crew-graph ${command} failed (${reason}): ${detail}` : `crew-graph ${command} failed (${reason})`);
   }
 
-  const parsed = parseJsonPlainObject(res.stdout, 'propeller-graph output');
+  const parsed = parseJsonPlainObject(res.stdout, 'crew-graph output');
   const rawReport = {
     schema: SCHEMA_VERSION,
     ...parsed,
@@ -287,8 +364,9 @@ function queryGraph(options = {}) {
     truncated: compacted.truncated,
     fullReportPath: fullReportPath || compacted.fullReportPath,
     available: true,
+    deferred: Boolean(parsed.deferred),
     fallback: false,
-    binary: propellerBin,
+    binary: crewBin,
   };
 }
 
@@ -486,6 +564,7 @@ module.exports = {
   validateOutPath,
   validateTargetArg,
   buildFallbackGuidancePayload,
+  buildDeferredOwnershipPayload,
   queryGraph,
   parseCliArgs,
   getHelpPayload,

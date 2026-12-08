@@ -10,19 +10,25 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const GRAPH_QUERY_CLI = path.join(ROOT, 'engine', 'graph-query.js');
 const ARCH_AUDIT_CLI = path.join(ROOT, 'engine', 'arch-audit.js');
-const RELEASE_BIN_NAME = process.platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph';
-const RELEASE_BIN_DIR = path.join(ROOT, 'native', 'propeller-graph', 'target', 'release');
-const RELEASE_BIN_PATH = path.join(RELEASE_BIN_DIR, RELEASE_BIN_NAME);
 
 const { MAX_OUTPUT_BYTES } = require('../engine/compact');
 const {
   DEFAULT_GRAPH_REL,
-  resolvePropellerGraphBin,
+  resolveCrewGraphBin,
   auditArchitecture,
 } = require('../engine/arch-audit');
 const { queryGraph } = require('../engine/graph-query');
+const { verifySlices } = require('../engine/slice-verify');
+const {
+  PERSONA_GRAPH_OWNER,
+  FLASHMOB_OWNER,
+  readGlobalGraphOwner,
+  readRepoGraphOwner,
+  resolveEffectiveGraphOwnership,
+  resolveExistingGraphStore,
+} = require('../lib/graph-owner');
 
-function makeTmpDir(t, prefix = 'ph-propeller-graph-') {
+function makeTmpDir(t, prefix = 'ph-crew-graph-') {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -38,7 +44,7 @@ function writeFiles(rootDir, filesMap) {
   }
 }
 
-function makeFixtureRepo(t, prefix = 'ph-pg-repo-') {
+function makeFixtureRepo(t, prefix = 'ph-cg-repo-') {
   const repoDir = makeTmpDir(t, prefix);
   writeFiles(repoDir, {
     'src/core.js': [
@@ -85,27 +91,16 @@ function runNodeCli(scriptPath, args, opts = {}) {
 }
 
 function makeIsolatedEnv(t, pathValue = '') {
-  const fakeHome = makeTmpDir(t, 'ph-pg-home-');
-  const fakeXdg = makeTmpDir(t, 'ph-pg-xdg-');
+  const fakeHome = makeTmpDir(t, 'ph-cg-home-');
+  const fakeXdg = makeTmpDir(t, 'ph-cg-xdg-');
+  const fakeCrew = makeTmpDir(t, 'ph-cg-crew-');
   return {
     PATH: pathValue,
     HOME: fakeHome,
     USERPROFILE: fakeHome,
     XDG_CONFIG_HOME: fakeXdg,
+    CREW_CONFIG_DIR: fakeCrew,
   };
-}
-
-function hasCompiledReleaseBinary() {
-  try {
-    const st = fs.lstatSync(RELEASE_BIN_PATH);
-    if (!st.isFile() || st.isSymbolicLink()) return false;
-    if (process.platform !== 'win32') {
-      fs.accessSync(RELEASE_BIN_PATH, fs.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function makeStubBinary(binDir, name, scriptBody) {
@@ -131,14 +126,15 @@ function collectFilesRecursive(dir) {
   return out;
 }
 
-test('live compiled propeller-graph binary: all 7 graph-query subcommands and arch-audit integration within <= 8192 bytes', (t) => {
-  if (!hasCompiledReleaseBinary()) {
-    t.skip(`Compiled native binary not present at ${RELEASE_BIN_PATH}; skipping live-binary integration test`);
+test('live crew-graph binary: solo build/query + CrewFlashMob ownership deferral within <= 8192 bytes', (t) => {
+  const liveCrewGraphBin = resolveCrewGraphBin(process.env);
+  if (!liveCrewGraphBin) {
+    t.skip('crew-graph binary not installed on host; skipping live-binary integration test');
     return;
   }
 
-  const repoDir = makeFixtureRepo(t, 'ph-pg-live-');
-  const liveEnv = makeIsolatedEnv(t, RELEASE_BIN_DIR);
+  const repoDir = makeFixtureRepo(t, 'ph-cg-live-');
+  const liveEnv = makeIsolatedEnv(t, path.dirname(liveCrewGraphBin));
 
   const runLiveQuery = (args) => {
     const res = runNodeCli(GRAPH_QUERY_CLI, [...args, '--root', repoDir, '--json'], {
@@ -156,13 +152,17 @@ test('live compiled propeller-graph binary: all 7 graph-query subcommands and ar
     return parsed;
   };
 
-  // 1. build
+  // 1. Solo mode build -> writes .crew/graph.json with schema crew.code-graph.v1 and owner=propellerhead
   const buildRes = runLiveQuery(['build']);
   assert.strictEqual(buildRes.command, 'build');
-  assert.strictEqual(buildRes.graphPath, '.propellerhead-graph/graph.json');
+  assert.strictEqual(buildRes.graphPath, '.crew/graph.json');
+  assert.strictEqual(buildRes.owner, PERSONA_GRAPH_OWNER);
   const persistedGraph = path.join(repoDir, DEFAULT_GRAPH_REL);
   const graphStat = fs.lstatSync(persistedGraph);
   assert.ok(graphStat.isFile() && !graphStat.isSymbolicLink());
+  const persistedJson = JSON.parse(fs.readFileSync(persistedGraph, 'utf8'));
+  assert.strictEqual(persistedJson.schema, 'crew.code-graph.v1');
+  assert.strictEqual(persistedJson.owner, PERSONA_GRAPH_OWNER);
 
   // 2. deps
   const depsRes = runLiveQuery(['deps', 'src/mid.js']);
@@ -233,37 +233,87 @@ test('live compiled propeller-graph binary: all 7 graph-query subcommands and ar
   const fullStats = JSON.parse(fs.readFileSync(outFile, 'utf8'));
   assert.strictEqual(fullStats.command, 'stats');
 
-  // 8. End-to-end arch-audit auto-build via real propeller-graph binary
-  const freshRepo = makeFixtureRepo(t, 'ph-pg-live-audit-');
+  // 8. End-to-end arch-audit auto-build in solo mode via real crew-graph binary
+  const freshRepo = makeFixtureRepo(t, 'ph-cg-live-audit-');
   const audit = auditArchitecture({
     rootDir: freshRepo,
     env: liveEnv,
     enclave: true,
   });
   assert.ok(audit.bytes <= MAX_OUTPUT_BYTES);
-  assert.ok(audit.rawReport.sources.includes('propeller-graph'));
+  assert.ok(audit.rawReport.sources.includes('crew-graph'));
+  assert.strictEqual(audit.rawReport.graphOwnership.owner, PERSONA_GRAPH_OWNER);
+  assert.strictEqual(audit.rawReport.graphOwnership.ownedByFlashmob, false);
   assert.ok(fs.lstatSync(path.join(freshRepo, DEFAULT_GRAPH_REL)).isFile());
   assert.ok(
     audit.rawReport.cycles.some(
       (c) => c.nodes.includes('src/cycA.js') && c.nodes.includes('src/cycB.js')
     ),
-    'expected arch-audit to surface cycle built by live propeller-graph binary'
+    'expected arch-audit to surface cycle built by live crew-graph binary'
   );
+
+  // 9. CrewFlashMob ownership takeover: $CREW_CONFIG_DIR/graph-owner.json defers writes and keeps queries read-only
+  const flashmobEnv = makeIsolatedEnv(t, path.dirname(liveCrewGraphBin));
+  fs.writeFileSync(
+    path.join(flashmobEnv.CREW_CONFIG_DIR, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: FLASHMOB_OWNER }) + '\n',
+    'utf8'
+  );
+  const beforeRaw = fs.readFileSync(persistedGraph, 'utf8');
+  const deferredBuild = queryGraph({
+    command: 'build',
+    rootDir: repoDir,
+    env: flashmobEnv,
+  });
+  assert.strictEqual(deferredBuild.deferred, true);
+  assert.strictEqual(deferredBuild.rawReport.ok, true);
+  assert.strictEqual(deferredBuild.rawReport.deferred, true);
+  assert.strictEqual(deferredBuild.rawReport.owner, FLASHMOB_OWNER);
+  assert.strictEqual(deferredBuild.rawReport.reason, 'owned-by-crew-flashmob');
+  assert.strictEqual(deferredBuild.rawReport.guidance.refreshCommand, 'crew-flashmob graph refresh');
+  assert.strictEqual(fs.readFileSync(persistedGraph, 'utf8'), beforeRaw, 'deferred build must not overwrite .crew/graph.json');
+
+  // Read-only query still works when crew-flashmob owns the graph
+  const flashmobStats = queryGraph({
+    command: 'stats',
+    rootDir: repoDir,
+    env: flashmobEnv,
+  });
+  assert.strictEqual(flashmobStats.rawReport.ok, true);
+  assert.strictEqual(flashmobStats.deferred, false);
+  assert.strictEqual(fs.readFileSync(persistedGraph, 'utf8'), beforeRaw, 'read-only query must not mutate .crew/graph.json');
+
+  // Direct arch-audit on a repo without .crew/graph.json must NOT create .crew/graph.json when owned by crew-flashmob
+  const unbuiltRepo = makeFixtureRepo(t, 'ph-cg-flashmob-unbuilt-');
+  const deferredAudit = auditArchitecture({
+    rootDir: unbuiltRepo,
+    env: flashmobEnv,
+    buildGraph: true,
+  });
+  assert.strictEqual(fs.existsSync(path.join(unbuiltRepo, DEFAULT_GRAPH_REL)), false);
+  assert.strictEqual(deferredAudit.rawReport.graphOwnership.ownedByFlashmob, true);
+  assert.strictEqual(deferredAudit.rawReport.graphOwnership.owner, FLASHMOB_OWNER);
+  assert.ok(
+    deferredAudit.rawReport.cliAnalyzers.skipped.some(
+      (s) => s.tool === 'crew-graph' && s.reason === 'owned-by-crew-flashmob'
+    )
+  );
+  assert.ok(deferredAudit.rawReport.sources.includes('static-node'));
 });
 
-test('stub propeller-graph on PATH & XDG_CONFIG_HOME: env scrubbing, on-demand build flags, and <= 8192B compaction', (t) => {
+test('stub crew-graph: --owner propellerhead --respect-owner flags, CrewFlashMob deferral, legacy fallback, and $CREW_CONFIG_DIR/bin resolution', (t) => {
   if (process.platform === 'win32') {
     t.skip('POSIX executable stub test skipped on win32');
     return;
   }
 
-  const repoDir = makeFixtureRepo(t, 'ph-pg-stub-');
-  const binDir = makeTmpDir(t, 'ph-pg-stub-bin-');
+  const repoDir = makeFixtureRepo(t, 'ph-cg-stub-');
+  const binDir = makeTmpDir(t, 'ph-cg-stub-bin-');
   const invLog = path.join(repoDir, 'stub-invocations.jsonl');
 
   makeStubBinary(
     binDir,
-    'propeller-graph',
+    'crew-graph',
     `
 const fs = require('fs');
 const path = require('path');
@@ -280,9 +330,11 @@ fs.appendFileSync(${JSON.stringify(invLog)}, JSON.stringify({
 }) + '\\n');
 
 if (cmd === 'build') {
-  const graphDir = path.join(rootDir, '.propellerhead-graph');
+  const graphDir = path.join(rootDir, '.crew');
   fs.mkdirSync(graphDir, { recursive: true });
   fs.writeFileSync(path.join(graphDir, 'graph.json'), JSON.stringify({
+    schema: 'crew.code-graph.v1',
+    owner: 'propellerhead',
     nodes: [
       { id: 'src/entry.js', file: 'src/entry.js' },
       { id: 'src/mid.js', file: 'src/mid.js' },
@@ -293,7 +345,7 @@ if (cmd === 'build') {
       { from: 'src/mid.js', to: 'src/core.js', relation: 'imports', weight: 1 },
     ],
   }), 'utf8');
-  process.stdout.write(JSON.stringify({ ok: true, command: 'build', graphPath: '.propellerhead-graph/graph.json', nodeCount: 3, edgeCount: 2 }));
+  process.stdout.write(JSON.stringify({ ok: true, command: 'build', owner: 'propellerhead', graphPath: '.crew/graph.json', nodeCount: 3, edgeCount: 2 }));
   process.exit(0);
 }
 
@@ -312,6 +364,7 @@ if (cmd === 'stats') {
   process.stdout.write(JSON.stringify({
     ok: true,
     command: 'stats',
+    owner: 'propellerhead',
     nodeCount: 240,
     edgeCount: 239,
     hotspots,
@@ -330,24 +383,25 @@ process.stdout.write(JSON.stringify({ ok: true, command: cmd, args }));
     HTTP_PROXY: 'http://127.0.0.1:9999',
   };
 
-  // 1. arch-audit auto-invokes stub propeller-graph build when graph.json is absent
+  // 1. arch-audit auto-invokes stub crew-graph build with --owner propellerhead --respect-owner
   const audit1 = auditArchitecture({
     rootDir: repoDir,
     env: poisonedEnv,
     enclave: true,
   });
-  assert.ok(audit1.rawReport.sources.includes('propeller-graph'));
+  assert.ok(audit1.rawReport.sources.includes('crew-graph'));
   assert.strictEqual(audit1.rawReport.sources.includes('static-node'), false);
   assert.strictEqual(audit1.rawReport.summary.nodes, 3);
+  assert.strictEqual(audit1.rawReport.graphOwnership.owner, PERSONA_GRAPH_OWNER);
 
-  // 2. With graph.json already present and --no-build-graph, stub is NOT called again
+  // 2. With .crew/graph.json already present and --no-build-graph, stub is NOT called again
   const auditNoBuild = auditArchitecture({
     rootDir: repoDir,
     env: poisonedEnv,
     noBuildGraph: true,
     disableCliAnalyzers: false,
   });
-  assert.ok(auditNoBuild.rawReport.sources.includes('propeller-graph'));
+  assert.ok(auditNoBuild.rawReport.sources.includes('crew-graph'));
 
   // 3. With --build-graph, stub IS re-invoked even though graph.json exists
   const auditForceBuild = auditArchitecture({
@@ -355,9 +409,9 @@ process.stdout.write(JSON.stringify({ ok: true, command: cmd, args }));
     env: poisonedEnv,
     buildGraph: true,
   });
-  assert.ok(auditForceBuild.rawReport.sources.includes('propeller-graph'));
+  assert.ok(auditForceBuild.rawReport.sources.includes('crew-graph'));
 
-  // 4. graph-query compacts oversized stub stats output to <= 8192 bytes and persists --out
+  // 4. graph-query compacts oversized stub stats output to <= 8192 bytes and passes --owner/--respect-owner
   const qRes = queryGraph({
     command: 'stats',
     rootDir: repoDir,
@@ -374,7 +428,6 @@ process.stdout.write(JSON.stringify({ ok: true, command: cmd, args }));
   const fullOnDisk = JSON.parse(fs.readFileSync(path.join(repoDir, '.local', 'stub-stats.json'), 'utf8'));
   assert.strictEqual(fullOnDisk.hotspots.length, 240);
 
-  // Verify every stub invocation had dangerous env vars scrubbed (and enclave also strips HTTP_PROXY)
   const invocations = fs
     .readFileSync(invLog, 'utf8')
     .trim()
@@ -384,32 +437,142 @@ process.stdout.write(JSON.stringify({ ok: true, command: cmd, args }));
   for (const inv of invocations) {
     assert.strictEqual(inv.nodeOpts, null);
     assert.strictEqual(inv.ldPreload, null);
+    const ownerFlagIdx = inv.args.indexOf('--owner');
+    assert.notStrictEqual(ownerFlagIdx, -1, 'crew-graph call must include --owner');
+    assert.strictEqual(inv.args[ownerFlagIdx + 1], PERSONA_GRAPH_OWNER);
+    assert.ok(inv.args.includes('--respect-owner'), 'crew-graph call must include --respect-owner');
   }
   assert.strictEqual(invocations[0].httpProxy, null, 'enclave arch-audit build must strip HTTP_PROXY');
   assert.strictEqual(invocations[2].httpProxy, null, 'enclave graph-query must strip HTTP_PROXY');
 
-  // 5. XDG_CONFIG_HOME/propellerhead/bin/propeller-graph resolution (regular executable allowed, symlink ignored)
-  const xdgBase = makeTmpDir(t, 'ph-pg-xdg-bin-');
-  const xdgBinDir = path.join(xdgBase, 'propellerhead', 'bin');
-  fs.mkdirSync(xdgBinDir, { recursive: true });
-  const xdgBinPath = makeStubBinary(xdgBinDir, 'propeller-graph', 'process.stdout.write("{}");\n');
+  // 5. CrewFlashMob ownership deferral suppresses stub build calls in graph-query, arch-audit, and slice-verify
+  const flashmobEnv = {
+    ...poisonedEnv,
+    CREW_CONFIG_DIR: makeTmpDir(t, 'ph-cg-fm-cfg-'),
+  };
+  fs.writeFileSync(
+    path.join(flashmobEnv.CREW_CONFIG_DIR, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: FLASHMOB_OWNER }) + '\n',
+    'utf8'
+  );
+  const deferredBuild = queryGraph({ command: 'build', rootDir: repoDir, env: flashmobEnv });
+  assert.strictEqual(deferredBuild.deferred, true);
+  assert.strictEqual(deferredBuild.rawReport.owner, FLASHMOB_OWNER);
+  auditArchitecture({ rootDir: repoDir, env: flashmobEnv, buildGraph: true });
+  writeFiles(repoDir, {
+    '.propellerhead.json': JSON.stringify({
+      dagSlices: [
+        {
+          sliceId: 'S1',
+          owner: 'propellerhead',
+          module: 'src',
+          goal: 'Check core',
+          filesInScope: ['src/core.js'],
+          filesOutOfScope: ['src/mid.js'],
+          doneWhenCommand: 'node -e "process.exit(0)"',
+          budget: '$0.50 / 10m',
+          reviewer: 'neckbeard',
+          dependsOn: [],
+          contract: 'core',
+        },
+      ],
+    }),
+  });
+  verifySlices({ rootDir: repoDir, env: flashmobEnv, buildGraph: true, gitCoupling: false });
+  const postDeferInvocations = fs
+    .readFileSync(invLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.strictEqual(postDeferInvocations.length, 3, 'stub build must NOT be invoked when crew-flashmob owns the graph');
+
+  // 6. Repo-level .crew/graph.json owner === "crew-flashmob" also triggers deferral even without global graph-owner.json
+  const repoOwnedDir = makeFixtureRepo(t, 'ph-cg-repo-owner-');
+  writeFiles(repoOwnedDir, {
+    '.crew/graph.json': JSON.stringify({
+      schema: 'crew.code-graph.v1',
+      owner: FLASHMOB_OWNER,
+      nodes: [{ id: 'src/core.js' }, { id: 'src/mid.js' }],
+      edges: [{ from: 'src/mid.js', to: 'src/core.js', relation: 'imports' }],
+    }),
+  });
+  const soloEnv = makeIsolatedEnv(t, binDir);
+  const effRepoOwner = resolveEffectiveGraphOwnership(repoOwnedDir, { env: soloEnv });
+  assert.strictEqual(effRepoOwner.ownedByFlashmob, true);
+  assert.strictEqual(effRepoOwner.owner, FLASHMOB_OWNER);
+  assert.strictEqual(effRepoOwner.source, 'repo-graph');
+  const repoDeferred = queryGraph({ command: 'build', rootDir: repoOwnedDir, env: soloEnv });
+  assert.strictEqual(repoDeferred.deferred, true);
+  assert.strictEqual(repoDeferred.rawReport.owner, FLASHMOB_OWNER);
+
+  // 7. Read-only legacy fallback order: .crew/graph.json -> .propellerhead-graph/graph.json -> rustygraphify-out/graph.json
+  const legacyPropRepo = makeFixtureRepo(t, 'ph-cg-leg-prop-');
+  writeFiles(legacyPropRepo, {
+    '.propellerhead-graph/graph.json': JSON.stringify({
+      schema: 'propellerhead.code-graph.v1',
+      nodes: [{ id: 'src/a.js' }, { id: 'src/b.js' }],
+      edges: [{ from: 'src/a.js', to: 'src/b.js', relation: 'imports' }],
+    }),
+    'rustygraphify-out/graph.json': JSON.stringify({
+      nodes: [{ id: 'src/legacy.js' }],
+      edges: [],
+    }),
+  });
+  const storeProp = resolveExistingGraphStore(legacyPropRepo);
+  assert.strictEqual(storeProp.found, true);
+  assert.strictEqual(storeProp.rel, '.propellerhead-graph/graph.json');
+  assert.strictEqual(storeProp.source, 'propeller-graph');
+
+  const legacyRustyRepo = makeFixtureRepo(t, 'ph-cg-leg-rusty-');
+  const legacyGraphPath = ['rusty', 'graphify-out/graph.json'].join('');
+  writeFiles(legacyRustyRepo, {
+    [legacyGraphPath]: JSON.stringify({
+      nodes: [{ id: 'src/x.js' }, { id: 'src/y.js' }],
+      edges: [{ from: 'src/x.js', to: 'src/y.js', relation: 'imports' }],
+    }),
+  });
+  const storeRusty = resolveExistingGraphStore(legacyRustyRepo);
+  assert.strictEqual(storeRusty.found, true);
+  assert.strictEqual(storeRusty.rel, legacyGraphPath);
+  assert.strictEqual(storeRusty.source, 'legacy-graph');
+  const auditRusty = auditArchitecture({
+    rootDir: legacyRustyRepo,
+    env: makeIsolatedEnv(t, ''),
+    disableCliAnalyzers: true,
+  });
+  assert.ok(auditRusty.rawReport.sources.includes('legacy-graph'));
+
+  // 8. $CREW_CONFIG_DIR/bin/crew-graph and $XDG_CONFIG_HOME/crew/bin/crew-graph resolution (regular executable allowed, symlink ignored)
+  const crewBase = makeTmpDir(t, 'ph-cg-crew-bin-');
+  const crewBinDir = path.join(crewBase, 'bin');
+  fs.mkdirSync(crewBinDir, { recursive: true });
+  const crewBinPath = makeStubBinary(crewBinDir, 'crew-graph', 'process.stdout.write("{}");\n');
   assert.strictEqual(
-    resolvePropellerGraphBin({ PATH: '', XDG_CONFIG_HOME: xdgBase, HOME: xdgBase }),
+    resolveCrewGraphBin({ PATH: '', CREW_CONFIG_DIR: crewBase, HOME: crewBase }),
+    path.resolve(crewBinPath)
+  );
+
+  const xdgBase = makeTmpDir(t, 'ph-cg-xdg-bin-');
+  const xdgBinDir = path.join(xdgBase, 'crew', 'bin');
+  fs.mkdirSync(xdgBinDir, { recursive: true });
+  const xdgBinPath = makeStubBinary(xdgBinDir, 'crew-graph', 'process.stdout.write("{}");\n');
+  assert.strictEqual(
+    resolveCrewGraphBin({ PATH: '', XDG_CONFIG_HOME: xdgBase, HOME: xdgBase }),
     path.resolve(xdgBinPath)
   );
 
-  // Replace with symlink -> resolvePropellerGraphBin must ignore symlinked binary
-  const outsideTarget = makeStubBinary(makeTmpDir(t, 'ph-pg-sym-bin-'), 'real-pg', 'process.stdout.write("{}");\n');
+  // Replace with symlink -> resolveCrewGraphBin must ignore symlinked binary
+  const outsideTarget = makeStubBinary(makeTmpDir(t, 'ph-cg-sym-bin-'), 'real-cg', 'process.stdout.write("{}");\n');
   fs.unlinkSync(xdgBinPath);
   fs.symlinkSync(outsideTarget, xdgBinPath);
   assert.strictEqual(
-    resolvePropellerGraphBin({ PATH: '', XDG_CONFIG_HOME: xdgBase, HOME: xdgBase }),
+    resolveCrewGraphBin({ PATH: '', XDG_CONFIG_HOME: xdgBase, HOME: xdgBase }),
     null
   );
 });
 
-test('missing propeller-graph binary: structured fallback guidance in graph-query and static-node fallback in arch-audit', (t) => {
-  const repoDir = makeFixtureRepo(t, 'ph-pg-missing-');
+test('missing crew-graph binary: structured fallback guidance in graph-query and static-node fallback in arch-audit', (t) => {
+  const repoDir = makeFixtureRepo(t, 'ph-cg-missing-');
   const emptyEnv = makeIsolatedEnv(t, '');
 
   // 1. graph-query returns structured fallback guidance without crashing
@@ -428,6 +591,7 @@ test('missing propeller-graph binary: structured fallback guidance in graph-quer
   assert.strictEqual(qRes.compact.enclave, true);
   assert.strictEqual(qRes.compact.guidance.fallbackSource, 'static-node');
   assert.strictEqual(qRes.compact.guidance.installCommand, 'npm run install:tools');
+  assert.strictEqual(qRes.compact.guidance.repo, 'openasocket/crew-graph');
   assert.strictEqual(qRes.compact.guidance.fallbackCommand, 'node engine/arch-audit.js --json');
 
   const cliRes = runNodeCli(GRAPH_QUERY_CLI, ['deps', 'src/mid.js', '--root', repoDir, '--json'], {
@@ -449,28 +613,29 @@ test('missing propeller-graph binary: structured fallback guidance in graph-quer
   });
   assert.strictEqual(audit.rawReport.ok, true);
   assert.ok(audit.rawReport.sources.includes('static-node'));
-  assert.strictEqual(audit.rawReport.sources.includes('propeller-graph'), false);
+  assert.strictEqual(audit.rawReport.sources.includes('crew-graph'), false);
   assert.ok(
     audit.rawReport.cycles.some(
       (c) => c.nodes.includes('src/cycA.js') && c.nodes.includes('src/cycB.js')
     ),
-    'static-node fallback must still detect SCC cycles when propeller-graph is absent'
+    'static-node fallback must still detect SCC cycles when crew-graph is absent'
   );
   assert.ok(audit.bytes <= MAX_OUTPUT_BYTES);
 });
 
-test('fail-closed symlink and traversal rejection on .propellerhead-graph, --root, --out, and target', (t) => {
-  const outside = makeTmpDir(t, 'ph-pg-outside-');
+test('fail-closed symlink and traversal rejection on .crew, graph-owner.json, --root, --out, and target', (t) => {
+  const outside = makeTmpDir(t, 'ph-cg-outside-');
   writeFiles(outside, {
     'graph.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
+    'graph-owner.json': JSON.stringify({ schemaVersion: 1, owner: FLASHMOB_OWNER }),
     'out-target.json': '{"untouched":true}\n',
     'secret.js': 'module.exports = 1;\n',
   });
   const emptyEnv = makeIsolatedEnv(t, '');
 
-  // 1. Symlinked .propellerhead-graph directory
-  const symGraphDirRepo = makeFixtureRepo(t, 'ph-pg-sym-gdir-');
-  fs.symlinkSync(outside, path.join(symGraphDirRepo, '.propellerhead-graph'));
+  // 1. Symlinked .crew directory
+  const symGraphDirRepo = makeFixtureRepo(t, 'ph-cg-sym-gdir-');
+  fs.symlinkSync(outside, path.join(symGraphDirRepo, '.crew'));
   assert.throws(
     () => queryGraph({ command: 'stats', rootDir: symGraphDirRepo, env: emptyEnv }),
     /symlink/i
@@ -485,12 +650,12 @@ test('fail-closed symlink and traversal rejection on .propellerhead-graph, --roo
   assert.strictEqual(symGraphDirCli.status, 1);
   assert.strictEqual(JSON.parse(symGraphDirCli.stderr).ok, false);
 
-  // 2. Symlinked .propellerhead-graph/graph.json
-  const symGraphFileRepo = makeFixtureRepo(t, 'ph-pg-sym-gfile-');
-  fs.mkdirSync(path.join(symGraphFileRepo, '.propellerhead-graph'), { recursive: true });
+  // 2. Symlinked .crew/graph.json
+  const symGraphFileRepo = makeFixtureRepo(t, 'ph-cg-sym-gfile-');
+  fs.mkdirSync(path.join(symGraphFileRepo, '.crew'), { recursive: true });
   fs.symlinkSync(
     path.join(outside, 'graph.json'),
-    path.join(symGraphFileRepo, '.propellerhead-graph', 'graph.json')
+    path.join(symGraphFileRepo, '.crew', 'graph.json')
   );
   assert.throws(
     () => queryGraph({ command: 'stats', rootDir: symGraphFileRepo, env: emptyEnv }),
@@ -500,10 +665,23 @@ test('fail-closed symlink and traversal rejection on .propellerhead-graph, --roo
     () => auditArchitecture({ rootDir: symGraphFileRepo, env: emptyEnv, disableCliAnalyzers: true }),
     /symlink/i
   );
+  assert.throws(() => readRepoGraphOwner(symGraphFileRepo), /symlink/i);
+
+  // 2b. Symlinked $CREW_CONFIG_DIR/graph-owner.json fails closed
+  const symOwnerCrew = makeTmpDir(t, 'ph-cg-sym-owner-');
+  fs.symlinkSync(path.join(outside, 'graph-owner.json'), path.join(symOwnerCrew, 'graph-owner.json'));
+  assert.throws(
+    () => readGlobalGraphOwner({ crewConfigDir: symOwnerCrew }),
+    /symlink/i
+  );
+  assert.throws(
+    () => queryGraph({ command: 'build', rootDir: makeFixtureRepo(t, 'ph-cg-sym-owner-repo-'), env: { ...emptyEnv, CREW_CONFIG_DIR: symOwnerCrew } }),
+    /symlink/i
+  );
 
   // 3. Symlinked --root directory
-  const realRoot = makeFixtureRepo(t, 'ph-pg-real-root-');
-  const linkHolder = makeTmpDir(t, 'ph-pg-link-holder-');
+  const realRoot = makeFixtureRepo(t, 'ph-cg-real-root-');
+  const linkHolder = makeTmpDir(t, 'ph-cg-link-holder-');
   const symlinkedRoot = path.join(linkHolder, 'linked-repo');
   fs.symlinkSync(realRoot, symlinkedRoot);
   assert.throws(
@@ -527,7 +705,7 @@ test('fail-closed symlink and traversal rejection on .propellerhead-graph, --roo
   assert.strictEqual(JSON.parse(symRootAuditCli.stderr).ok, false);
 
   // 4. Symlinked --out file and symlinked --out ancestor dir (must not touch outside target)
-  const outRepo = makeFixtureRepo(t, 'ph-pg-sym-out-');
+  const outRepo = makeFixtureRepo(t, 'ph-cg-sym-out-');
   fs.mkdirSync(path.join(outRepo, '.local'), { recursive: true });
   fs.symlinkSync(path.join(outside, 'out-target.json'), path.join(outRepo, '.local', 'evil.json'));
   assert.throws(
@@ -559,7 +737,7 @@ test('fail-closed symlink and traversal rejection on .propellerhead-graph, --roo
       queryGraph({
         command: 'stats',
         rootDir: outRepo,
-        outPath: '.propellerhead-graph/graph.json',
+        outPath: '.crew/graph.json',
         env: emptyEnv,
       }),
     /internal graph store/i
@@ -576,23 +754,27 @@ test('fail-closed symlink and traversal rejection on .propellerhead-graph, --roo
   );
 });
 
-test('engine/ contains zero legacy private graph-tool references, zero Math.random(), and zero shell: true', () => {
-  const engineDir = path.join(ROOT, 'engine');
-  const files = collectFilesRecursive(engineDir);
-  assert.ok(files.length > 0, 'expected files under engine/');
-  const legacyPrivateToolRe = new RegExp(['rusty', 'graphify'].join(''), 'i');
-
-  for (const absPath of files) {
-    const rel = path.relative(ROOT, absPath).replace(/\\/g, '/');
-    const content = fs.readFileSync(absPath, 'utf8');
-    assert.strictEqual(
-      legacyPrivateToolRe.test(content),
-      false,
-      `${rel} must contain zero legacy private graph-tool references`
-    );
-    if (rel.endsWith('.js')) {
-      assert.strictEqual(/\bMath\.random\s*\(/.test(content), false, `${rel} must not use Math.random()`);
-      assert.strictEqual(/shell\s*:\s*true/.test(content), false, `${rel} must not enable shell: true`);
+test('engine/ and lib/ contain zero private graph-tool install leaks, zero Math.random(), and zero shell: true', () => {
+  const legacyPrivateInstallRe = new RegExp(
+    ['openasocket/', 'rusty', 'graphify'].join('') + '|github\\.com/[^\\s"\']*' + ['rusty', 'graphify'].join(''),
+    'i'
+  );
+  for (const dirName of ['engine', 'lib']) {
+    const dir = path.join(ROOT, dirName);
+    const files = collectFilesRecursive(dir);
+    assert.ok(files.length > 0, `expected files under ${dirName}/`);
+    for (const absPath of files) {
+      const rel = path.relative(ROOT, absPath).replace(/\\/g, '/');
+      const content = fs.readFileSync(absPath, 'utf8');
+      assert.strictEqual(
+        legacyPrivateInstallRe.test(content),
+        false,
+        `${rel} must contain zero private graph-tool install references`
+      );
+      if (rel.endsWith('.js')) {
+        assert.strictEqual(/\bMath\.random\s*\(/.test(content), false, `${rel} must not use Math.random()`);
+        assert.strictEqual(/shell\s*:\s*true/.test(content), false, `${rel} must not enable shell: true`);
+      }
     }
   }
 });

@@ -100,8 +100,8 @@
       "id": "PRE-04",
       "boundary": "skills/propellerhead->worktree-graph",
       "classification": "schema-drift",
-      "hazard": "Agents invoking missing st/propeller-graph binaries, ignoring ST_DISABLED=1 opt-out, eagerly pasting full guides into context, or querying a stale primary-checkout graph across parallel worktrees",
-      "mitigation": "Expose tri-state --sloptimize/--no-sloptimize and --graph-nav/--no-graph-nav CLI flags + CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE inheritance persisted to standalone config, validate st/propeller-graph and ST_DISABLED!=1 before lazy-loading sloptimize.md or graph-navigation.md, run ordinary commands with zero st prefixing when disabled, and gitignore /.propellerhead-graph/ and /.sloptimize/"
+      "hazard": "Agents invoking missing st/crew-graph binaries, ignoring ST_DISABLED=1 opt-out, eagerly pasting full guides into context, querying a stale primary-checkout graph across parallel worktrees, or fighting CrewFlashMob over .crew/graph.json ownership",
+      "mitigation": "Expose tri-state --sloptimize/--no-sloptimize and --graph-nav/--no-graph-nav CLI flags + CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE inheritance persisted to standalone config, validate st/crew-graph and ST_DISABLED!=1 before lazy-loading sloptimize.md or graph-navigation.md, enforce solo-to-crew-flashmob ownership handoff via $CREW_CONFIG_DIR/graph-owner.json and --owner propellerhead --respect-owner, run ordinary commands with zero st prefixing when disabled, and gitignore /.crew/graph.json, /.propellerhead-graph/, and /.sloptimize/"
     }
   ],
   "causalChains": [
@@ -173,9 +173,8 @@
         "scripts/antigravity-mode.js",
         "scripts/install-all.js",
         "scripts/install-tools.js",
-        "native/propeller-graph/src/walk.rs",
-        "native/propeller-graph/src/graph.rs",
-        "native/propeller-graph/src/query.rs"
+        "lib/graph-owner.js",
+        "engine/graph-query.js"
       ],
       "invariantId": "INV-10"
     }
@@ -214,7 +213,7 @@
     {
       "id": "INV-06",
       "module": "skills",
-      "rule": "Standalone instructions include a compact (<= 4-line) validate-environment-first lazy-load pointer for sloptimize.md and graph-navigation.md honoring ST_DISABLED=1 and tri-state CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE + CLI flags (--sloptimize/--no-sloptimize, --graph-nav/--no-graph-nav) with zero eager full-guide bloat or local home paths, and .gitignore ignores /.propellerhead-graph/ and /.sloptimize/.",
+      "rule": "Standalone instructions include a compact (<= 4-line) validate-environment-first lazy-load pointer for sloptimize.md and graph-navigation.md honoring ST_DISABLED=1 and tri-state CREW_SLOPTIMIZE_MODE/CREW_GRAPH_NAVIGATION_MODE + CLI flags (--sloptimize/--no-sloptimize, --graph-nav/--no-graph-nav) with zero eager full-guide bloat or local home paths, and .gitignore ignores /.crew/graph.json, /.propellerhead-graph/, and /.sloptimize/.",
       "testFile": "test/graph-nav.test.js"
     },
     {
@@ -235,11 +234,11 @@
     },
     {
       "id": "INV-09",
-      "module": "native",
-      "rule": "Standalone propeller-graph release binary remains <= 3 MB, enforces O_NOFOLLOW root/output containment and symlink refusal, emits <= 8 KiB compact JSON by default via engine/graph-query.js, and tracked repository files contain zero private-tool reference leaks.",
-      "testFile": "test/propeller-graph.test.js",
+      "module": "engine",
+      "rule": "Standalone crew-graph integration uses openasocket/crew-graph (.crew/graph.json) with --owner propellerhead --respect-owner in solo mode, yields writes to crew-flashmob when $CREW_CONFIG_DIR/graph-owner.json or .crew/graph.json designates crew-flashmob, enforces O_NOFOLLOW root/output containment and symlink refusal, emits <= 8 KiB compact JSON by default via engine/graph-query.js, and tracked repository files contain zero private-tool install leaks.",
+      "testFile": "test/crew-graph.test.js",
       "testFiles": [
-        "test/propeller-graph.test.js",
+        "test/crew-graph.test.js",
         "test/install-tools.test.js"
       ]
     },

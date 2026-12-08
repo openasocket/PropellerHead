@@ -163,10 +163,12 @@ test('Tarjan SCC cycles, self-loops, and pure-Node static fallback with comment 
   );
 });
 
-test('propeller-graph graph.json ingestion (loadCodeGraph), fan-in/fan-out hotspots, Martin instability I = Ce/(Ca+Ce), and communities', (t) => {
+test('crew-graph graph.json ingestion (loadCodeGraph), legacy fallback, fan-in/fan-out hotspots, Martin instability I = Ce/(Ca+Ce), and communities', (t) => {
   const tmp = makeTmpDir(t);
   writeFiles(tmp, {
-    '.propellerhead-graph/graph.json': JSON.stringify({
+    '.crew/graph.json': JSON.stringify({
+      schema: 'crew.code-graph.v1',
+      owner: 'propellerhead',
       nodes: [
         { id: 'v2:app/entry.js::main', source_file: 'app/entry.js' },
         { id: 'v2:svc/mid.js::run', source_file: 'svc/mid.js' },
@@ -196,7 +198,7 @@ test('propeller-graph graph.json ingestion (loadCodeGraph), fan-in/fan-out hotsp
   });
 
   const loaded = loadCodeGraph(path.join(tmp, DEFAULT_GRAPH_REL), tmp);
-  assert.strictEqual(loaded.source, 'propeller-graph');
+  assert.strictEqual(loaded.source, 'crew-graph');
   assert.strictEqual(loaded.crossFileEdgeCount, 5);
   const legacyLoaderExport = ['load', 'Rusty', 'Graphify', 'Graph'].join('');
   assert.strictEqual(require('../engine/arch-audit')[legacyLoaderExport], undefined);
@@ -204,9 +206,10 @@ test('propeller-graph graph.json ingestion (loadCodeGraph), fan-in/fan-out hotsp
   const audit = auditArchitecture({
     rootDir: tmp,
     disableCliAnalyzers: true,
+    crewConfigDir: tmp,
   });
 
-  assert.deepStrictEqual(audit.rawReport.sources, ['propeller-graph']);
+  assert.deepStrictEqual(audit.rawReport.sources, ['crew-graph']);
   const byFile = new Map(audit.rawReport.hotspots.map((h) => [h.file, h]));
 
   assert.deepStrictEqual(byFile.get('lib/core.js'), {
@@ -502,7 +505,7 @@ test('<= 8192 UTF-8 byte cap, secret censoring, and atomic --out overflow artifa
     });
   }
   writeFiles(tmp, {
-    '.propellerhead-graph/graph.json': JSON.stringify({ nodes, edges }),
+    '.crew/graph.json': JSON.stringify({ nodes, edges }),
   });
 
   const cliRes = runArchAuditCli([
@@ -549,8 +552,8 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, and oversized file r
     'secret.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
     'out-target.json': '{"untouched":true}\n',
   });
-  fs.mkdirSync(path.join(tmp, '.propellerhead-graph'), { recursive: true });
-  fs.symlinkSync(path.join(outside, 'secret.json'), path.join(tmp, '.propellerhead-graph', 'graph.json'));
+  fs.mkdirSync(path.join(tmp, '.crew'), { recursive: true });
+  fs.symlinkSync(path.join(outside, 'secret.json'), path.join(tmp, '.crew', 'graph.json'));
 
   // 1. Symlinked graph.json rejected
   assert.throws(
@@ -563,7 +566,7 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, and oversized file r
 
   // 2. Symlink ancestor directory rejected
   const tmpAnc = makeTmpDir(t, 'ph-anc-');
-  fs.symlinkSync(outside, path.join(tmpAnc, '.propellerhead-graph'));
+  fs.symlinkSync(outside, path.join(tmpAnc, '.crew'));
   // Ensure secret file is named graph.json inside symlinked dir
   writeFiles(outside, { 'graph.json': JSON.stringify({ nodes: [], edges: [] }) });
   assert.throws(
@@ -606,7 +609,7 @@ test('O_NOFOLLOW symlink rejection, path traversal refusal, and oversized file r
   // 5. Oversized graph.json & oversized --layers rejected, plus zero-edge graph static fallback
   const tmpBig = makeTmpDir(t, 'ph-big-');
   writeFiles(tmpBig, {
-    '.propellerhead-graph/graph.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
+    '.crew/graph.json': JSON.stringify({ nodes: [{ id: 'src/a.js' }], edges: [] }),
     'src/a.js': "const b = require('./b');\nmodule.exports = b;\n",
     'src/b.js': 'module.exports = 1;\n',
   });

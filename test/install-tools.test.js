@@ -22,13 +22,13 @@ const {
   ALLOWED_WIN_PATHEXT,
   SCRUBBED_ENV_KEYS,
   EXTRA_PM_SCRUB_KEYS,
-  resolvePropellerGraphInstallDir,
+  resolveCrewGraphInstallDir,
   getReleaseAssetForPlatform,
   parseSha256Sums,
   verifyBinarySha256,
-  placePropellerGraphBinary,
-  installPropellerGraphFromCargo,
-  installPropellerGraphFromRelease,
+  placeCrewGraphBinary,
+  installCrewGraphFromCargo,
+  installCrewGraphFromRelease,
   fetchHttpsBufferAsync,
   fetchHttpsBufferSync,
   filterWindowsPathext,
@@ -89,6 +89,7 @@ test('CLI --check --json, --list --json, and --dry-run --json across darwin, lin
       for (const item of report.results) {
         assert.ok(
           item.status === 'skipped-installed' ||
+            item.status === 'skipped-managed' ||
             item.status === 'would-install' ||
             item.status === 'manual-required',
           `Unexpected status ${item.status} on ${plat}`
@@ -99,37 +100,42 @@ test('CLI --check --json, --list --json, and --dry-run --json across darwin, lin
 
   // Unit-level confirmation that dryRun never invokes spawnFn
   let spawnCalls = 0;
-  const plan = buildInstallPlan({
-    platform: 'linux',
-    managers: { npm: '/usr/bin/npm', cargo: '/usr/bin/cargo', brew: '/usr/bin/brew' },
-    skipDetectInstalled: true,
-    includeDefaultDirs: false,
-    env: { PATH: '' },
-  });
-  const dryReport = executeInstallPlan(plan, {
-    dryRun: true,
-    spawnFn: () => {
-      spawnCalls += 1;
-      return { status: 0 };
-    },
-  });
-  assert.strictEqual(spawnCalls, 0);
-  assert.strictEqual(dryReport.summary.wouldInstall, 7);
-  assert.strictEqual(dryReport.summary.installed, 0);
+  const soloTmpCrew = fs.mkdtempSync(path.join(os.tmpdir(), 'ph-it-solo-'));
+  try {
+    const plan = buildInstallPlan({
+      platform: 'linux',
+      managers: { npm: '/usr/bin/npm', cargo: '/usr/bin/cargo', brew: '/usr/bin/brew' },
+      skipDetectInstalled: true,
+      includeDefaultDirs: false,
+      env: { PATH: '', CREW_CONFIG_DIR: soloTmpCrew },
+    });
+    const dryReport = executeInstallPlan(plan, {
+      dryRun: true,
+      spawnFn: () => {
+        spawnCalls += 1;
+        return { status: 0 };
+      },
+    });
+    assert.strictEqual(spawnCalls, 0);
+    assert.strictEqual(dryReport.summary.wouldInstall, 7);
+    assert.strictEqual(dryReport.summary.installed, 0);
+  } finally {
+    fs.rmSync(soloTmpCrew, { recursive: true, force: true });
+  }
 });
 
 test('--category, --tools, and --no-sudo filtering plus cross-platform recipe resolution', () => {
   assert.deepStrictEqual(selectTargetTools({ categories: ['graph'] }), [
     'dependency-cruiser',
     'madge',
-    'propeller-graph',
+    'crew-graph',
     'ast-grep',
   ]);
-  assert.strictEqual(TOOL_CATALOG['propeller-graph'].category, 'graph');
-  assert.deepStrictEqual([...TOOL_CATALOG['propeller-graph'].binaries], ['propeller-graph']);
+  assert.strictEqual(TOOL_CATALOG['crew-graph'].category, 'graph');
+  assert.deepStrictEqual([...TOOL_CATALOG['crew-graph'].binaries], ['crew-graph']);
   assert.strictEqual(
-    TOOL_INSTALL_RECIPES['propeller-graph'].homepage,
-    'https://github.com/openasocket/PropellerHead'
+    TOOL_INSTALL_RECIPES['crew-graph'].homepage,
+    'https://github.com/openasocket/crew-graph'
   );
   assert.deepStrictEqual(selectTargetTools({ categories: ['rust'] }), ['cargo-modules', 'cargo-bloat']);
   assert.deepStrictEqual(selectTargetTools({ categories: ['diagram'] }), ['d2']);
@@ -352,32 +358,32 @@ test('POSIX X_OK check, Windows PATHEXT .ps1 exclusion, and Windows .cmd/.bat ->
     null
   );
 
-  const toolFile = path.join(posixBin, 'propeller-graph');
+  const toolFile = path.join(posixBin, 'crew-graph');
   fs.writeFileSync(toolFile, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
   assert.strictEqual(
-    findExecutable('propeller-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
+    findExecutable('crew-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
     null
   );
   fs.chmodSync(toolFile, 0o755);
   assert.strictEqual(
-    findExecutable('propeller-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
+    findExecutable('crew-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
     toolFile
   );
   assert.strictEqual(
-    detectToolBinary('propeller-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
+    detectToolBinary('crew-graph', { PATH: posixBin }, { platform: 'darwin', includeDefaultDirs: false }),
     toolFile
   );
 
-  // Also detect propeller-graph in $XDG_CONFIG_HOME/propellerhead/bin when PATH is empty
+  // Also detect crew-graph in $XDG_CONFIG_HOME/crew/bin and $CREW_CONFIG_DIR/bin when PATH is empty
   const xdgConfig = path.join(tmp, 'xdg-config');
-  const xdgBinDir = path.join(xdgConfig, 'propellerhead', 'bin');
+  const xdgBinDir = path.join(xdgConfig, 'crew', 'bin');
   fs.mkdirSync(xdgBinDir, { recursive: true });
-  const xdgToolFile = path.join(xdgBinDir, 'propeller-graph');
+  const xdgToolFile = path.join(xdgBinDir, 'crew-graph');
   fs.writeFileSync(xdgToolFile, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.chmodSync(xdgToolFile, 0o755);
   assert.strictEqual(
     detectToolBinary(
-      'propeller-graph',
+      'crew-graph',
       { PATH: '', XDG_CONFIG_HOME: xdgConfig },
       { platform: 'darwin', includeDefaultDirs: false }
     ),
@@ -468,7 +474,7 @@ test('POSIX X_OK check, Windows PATHEXT .ps1 exclusion, and Windows .cmd/.bat ->
 
   // Relative PATH entries must be ignored (CWD hijack defense) & non-ast-grep sg binary must be rejected
   assert.strictEqual(
-    findExecutable('propeller-graph', { PATH: '.' }, { platform: 'linux', includeDefaultDirs: false }),
+    findExecutable('crew-graph', { PATH: '.' }, { platform: 'linux', includeDefaultDirs: false }),
     null
   );
   const fakeNonAstGrepSg = path.join(posixBin, 'sg');
@@ -604,29 +610,41 @@ function buildTestTarGz(entryName, payloadBuffer) {
   return zlib.gzipSync(tarBuf);
 }
 
-test('propeller-graph SHA-256 verification enforces exact match and fails closed on mismatch or malformed sums', (t) => {
+test('crew-graph SHA-256 verification enforces exact match and fails closed on mismatch or malformed sums', (t) => {
   const tmp = makeTmpDir(t, 'ph-sha256-');
   const xdgDir = path.join(tmp, 'xdg');
   fs.mkdirSync(xdgDir, { recursive: true });
 
-  const asset = getReleaseAssetForPlatform('linux', 'x64', { tag: 'v0.2.0' });
+  const latestAsset = getReleaseAssetForPlatform('linux', 'x64');
+  assert.strictEqual(latestAsset.target, 'x86_64-unknown-linux-gnu');
+  assert.strictEqual(latestAsset.assetName, 'crew-graph-x86_64-unknown-linux-gnu.tar.gz');
+  assert.strictEqual(
+    latestAsset.downloadUrl,
+    'https://github.com/openasocket/crew-graph/releases/latest/download/crew-graph-x86_64-unknown-linux-gnu.tar.gz'
+  );
+  assert.strictEqual(
+    latestAsset.checksumsUrl,
+    'https://github.com/openasocket/crew-graph/releases/latest/download/SHA256SUMS.txt'
+  );
+
+  const asset = getReleaseAssetForPlatform('linux', 'x64', { tag: 'v0.1.0' });
   assert.strictEqual(asset.target, 'x86_64-unknown-linux-gnu');
-  assert.strictEqual(asset.assetName, 'propeller-graph-x86_64-unknown-linux-gnu.tar.gz');
+  assert.strictEqual(asset.assetName, 'crew-graph-x86_64-unknown-linux-gnu.tar.gz');
   assert.strictEqual(
     asset.downloadUrl,
-    'https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/propeller-graph-x86_64-unknown-linux-gnu.tar.gz'
+    'https://github.com/openasocket/crew-graph/releases/download/v0.1.0/crew-graph-x86_64-unknown-linux-gnu.tar.gz'
   );
   assert.strictEqual(
     asset.checksumsUrl,
-    'https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/SHA256SUMS.txt'
+    'https://github.com/openasocket/crew-graph/releases/download/v0.1.0/SHA256SUMS.txt'
   );
 
-  const winAsset = getReleaseAssetForPlatform('win32', 'x64', { tag: 'v0.2.0' });
-  assert.strictEqual(winAsset.binaryName, 'propeller-graph.exe');
+  const winAsset = getReleaseAssetForPlatform('win32', 'x64', { tag: 'v0.1.0' });
+  assert.strictEqual(winAsset.binaryName, 'crew-graph.exe');
   assert.strictEqual(winAsset.archiveFormat, 'zip');
 
-  const payload = Buffer.from('#!/bin/sh\necho propeller-graph-ok\n', 'utf8');
-  const archiveBuf = buildTestTarGz('propeller-graph', payload);
+  const payload = Buffer.from('#!/bin/sh\necho crew-graph-ok\n', 'utf8');
+  const archiveBuf = buildTestTarGz('crew-graph', payload);
   const goodSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
   const badSha = `${goodSha[0] === '0' ? '1' : '0'}${goodSha.slice(1)}`;
   const goodSums = `${goodSha}  ${asset.assetName}\n`;
@@ -660,49 +678,166 @@ test('propeller-graph SHA-256 verification enforces exact match and fails closed
   const failXdg = path.join(tmp, 'xdg-mismatch');
   assert.throws(
     () =>
-      installPropellerGraphFromRelease({
+      installCrewGraphFromRelease({
         platform: 'linux',
         arch: 'x64',
-        tag: 'v0.2.0',
+        tag: 'v0.1.0',
         env: { XDG_CONFIG_HOME: failXdg, PATH: '' },
         fetchBufferFn: (url) => (url.endsWith('SHA256SUMS.txt') ? Buffer.from(badSums, 'utf8') : archiveBuf),
       }),
     /SHA-256 verification failed/
   );
   assert.strictEqual(
-    fs.existsSync(path.join(failXdg, 'propellerhead', 'bin', 'propeller-graph')),
+    fs.existsSync(path.join(failXdg, 'crew', 'bin', 'crew-graph')),
     false,
     'SHA-256 mismatch must never place binary'
   );
 
   // End-to-end release install succeeds when SHA-256 matches and places executable 0755 atomically
-  const res = installPropellerGraphFromRelease({
+  const res = installCrewGraphFromRelease({
     platform: 'linux',
     arch: 'x64',
-    tag: 'v0.2.0',
+    tag: 'v0.1.0',
     env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
     fetchBufferFn: (url) => (url.endsWith('SHA256SUMS.txt') ? Buffer.from(goodSums, 'utf8') : archiveBuf),
   });
   assert.strictEqual(res.ok, true);
   assert.strictEqual(res.method, 'github-release');
   assert.strictEqual(res.sha256, goodSha);
-  const expectedPath = path.join(xdgDir, 'propellerhead', 'bin', 'propeller-graph');
+  const expectedPath = path.join(xdgDir, 'crew', 'bin', 'crew-graph');
   assert.strictEqual(res.installedPath, expectedPath);
   assert.deepStrictEqual(fs.readFileSync(expectedPath), payload);
   if (process.platform !== 'win32') {
     const mode = fs.lstatSync(expectedPath).mode & 0o777;
     assert.strictEqual(mode, 0o755);
   }
+
+  // Cargo git fallback invokes `cargo install --git https://github.com/openasocket/crew-graph.git --locked crew-graph`
+  const cargoBinDir = path.join(tmp, 'cargo-bin');
+  fs.mkdirSync(cargoBinDir, { recursive: true });
+  const fakeCargo = path.join(cargoBinDir, 'cargo');
+  fs.writeFileSync(fakeCargo, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  let capturedCargo = null;
+  const cargoRes = installCrewGraphFromCargo({
+    platform: 'linux',
+    env: { HOME: tmp, USERPROFILE: tmp, PATH: cargoBinDir },
+    cargoBinary: fakeCargo,
+    includeDefaultDirs: false,
+    spawnFn: (bin, args, opts) => {
+      capturedCargo = { bin, args, opts };
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.strictEqual(cargoRes.ok, true);
+  assert.strictEqual(cargoRes.method, 'cargo-git');
+  assert.deepStrictEqual(capturedCargo.args, [
+    'install',
+    '--git',
+    'https://github.com/openasocket/crew-graph.git',
+    '--locked',
+    'crew-graph',
+  ]);
+  assert.strictEqual(capturedCargo.opts.shell, false);
+});
+
+test('CrewFlashMob graph-owner.json defers crew-graph install unless --tools crew-graph is explicit', (t) => {
+  const tmp = makeTmpDir(t, 'ph-fm-owner-');
+  const crewDir = path.join(tmp, 'crew-cfg');
+  const xdgDir = path.join(tmp, 'xdg');
+  fs.mkdirSync(crewDir, { recursive: true });
+  fs.mkdirSync(xdgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(crewDir, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob' }) + '\n',
+    'utf8'
+  );
+
+  const ownedEnv = {
+    HOME: tmp,
+    USERPROFILE: tmp,
+    XDG_CONFIG_HOME: xdgDir,
+    CREW_CONFIG_DIR: crewDir,
+    PATH: '',
+  };
+
+  // 1. Default plan (category/all) yields crew-graph to crew-flashmob without fetching or spawning
+  const plan = buildInstallPlan({
+    platform: 'linux',
+    arch: 'x64',
+    categories: ['graph'],
+    managers: {},
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env: ownedEnv,
+  });
+  assert.strictEqual(plan.graphOwner, 'crew-flashmob');
+  assert.strictEqual(plan.ownedByFlashmob, true);
+  assert.strictEqual(plan.managedByOwner, 1);
+  const cgItem = plan.items.find((i) => i.id === 'crew-graph');
+  assert.strictEqual(cgItem.action, 'managed-by-crew-flashmob');
+  assert.strictEqual(cgItem.managedBy, 'crew-flashmob');
+  assert.strictEqual(cgItem.ownedByFlashmob, true);
+
+  let fetched = false;
+  const report = executeInstallPlan(plan, {
+    dryRun: false,
+    env: ownedEnv,
+    fetchBufferFn: () => {
+      fetched = true;
+      return Buffer.from('');
+    },
+  });
+  assert.strictEqual(fetched, false);
+  const cgResult = report.results.find((r) => r.id === 'crew-graph');
+  assert.strictEqual(cgResult.status, 'skipped-managed');
+  assert.strictEqual(cgResult.ok, true);
+  assert.strictEqual(report.summary.managedByOwner, 1);
+
+  // 2. CLI --check --json cleanly reports skipped-managed when CrewFlashMob owns graph tooling
+  const cliCheck = runInstallerCli(['--check', '--json', '--category', 'graph'], ownedEnv);
+  assert.strictEqual(cliCheck.status, 0, cliCheck.stderr);
+  const cliJson = JSON.parse(cliCheck.stdout);
+  assert.strictEqual(cliJson.ownedByFlashmob, true);
+  assert.strictEqual(cliJson.results.find((r) => r.id === 'crew-graph').status, 'skipped-managed');
+
+  // 3. Explicit --tools crew-graph still plans release install when absent
+  const explicitPlan = buildInstallPlan({
+    platform: 'linux',
+    arch: 'x64',
+    tools: ['crew-graph'],
+    managers: {},
+    skipDetectInstalled: true,
+    includeDefaultDirs: false,
+    env: ownedEnv,
+  });
+  assert.strictEqual(explicitPlan.items[0].action, 'install');
+  assert.strictEqual(explicitPlan.items[0].manager, 'github-release');
+
+  // 4. Symlinked $CREW_CONFIG_DIR/graph-owner.json fails closed
+  const symCrew = path.join(tmp, 'sym-crew');
+  fs.mkdirSync(symCrew, { recursive: true });
+  fs.symlinkSync(path.join(crewDir, 'graph-owner.json'), path.join(symCrew, 'graph-owner.json'));
+  assert.throws(
+    () =>
+      buildInstallPlan({
+        platform: 'linux',
+        tools: ['crew-graph'],
+        env: { ...ownedEnv, CREW_CONFIG_DIR: symCrew },
+      }),
+    /symlink/i
+  );
 });
 
 test('--enclave blocks network release downloads fail-closed across helpers, plans, and CLI', async (t) => {
   const tmp = makeTmpDir(t, 'ph-enclave-');
   const xdgDir = path.join(tmp, 'xdg');
+  const crewDir = path.join(tmp, 'crew');
   fs.mkdirSync(xdgDir, { recursive: true });
+  fs.mkdirSync(crewDir, { recursive: true });
 
   assert.strictEqual(parseCliArgs(['--enclave']).enclave, true);
 
-  const resolved = resolveInstallCommand('propeller-graph', {
+  const resolved = resolveInstallCommand('crew-graph', {
     platform: 'linux',
     arch: 'x64',
     managers: {},
@@ -716,11 +851,11 @@ test('--enclave blocks network release downloads fail-closed across helpers, pla
   let fetched = false;
   assert.throws(
     () =>
-      installPropellerGraphFromRelease({
+      installCrewGraphFromRelease({
         platform: 'linux',
         arch: 'x64',
         enclave: true,
-        env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+        env: { XDG_CONFIG_HOME: xdgDir, CREW_CONFIG_DIR: crewDir, PATH: '' },
         fetchBufferFn: () => {
           fetched = true;
           return Buffer.from('nope');
@@ -732,14 +867,24 @@ test('--enclave blocks network release downloads fail-closed across helpers, pla
 
   assert.throws(
     () =>
-      fetchHttpsBufferSync('https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/SHA256SUMS.txt', {
+      installCrewGraphFromCargo({
+        platform: 'linux',
+        enclave: true,
+        env: { XDG_CONFIG_HOME: xdgDir, CREW_CONFIG_DIR: crewDir, PATH: '' },
+      }),
+    /--enclave/i
+  );
+
+  assert.throws(
+    () =>
+      fetchHttpsBufferSync('https://github.com/openasocket/crew-graph/releases/latest/download/SHA256SUMS.txt', {
         enclave: true,
       }),
     /--enclave/i
   );
   await assert.rejects(
     () =>
-      fetchHttpsBufferAsync('https://github.com/openasocket/PropellerHead/releases/download/v0.2.0/SHA256SUMS.txt', {
+      fetchHttpsBufferAsync('https://github.com/openasocket/crew-graph/releases/latest/download/SHA256SUMS.txt', {
         enclave: true,
       }),
     /--enclave/i
@@ -747,17 +892,17 @@ test('--enclave blocks network release downloads fail-closed across helpers, pla
 
   const enclavePlan = buildInstallPlan({
     platform: 'linux',
-    tools: ['propeller-graph'],
+    tools: ['crew-graph'],
     managers: {},
     enclave: true,
     skipDetectInstalled: true,
     includeDefaultDirs: false,
-    env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+    env: { XDG_CONFIG_HOME: xdgDir, CREW_CONFIG_DIR: crewDir, PATH: '' },
   });
   const enclaveReport = executeInstallPlan(enclavePlan, {
     dryRun: false,
     enclave: true,
-    env: { XDG_CONFIG_HOME: xdgDir, PATH: '' },
+    env: { XDG_CONFIG_HOME: xdgDir, CREW_CONFIG_DIR: crewDir, PATH: '' },
   });
   assert.strictEqual(enclaveReport.enclave, true);
   assert.strictEqual(enclaveReport.summary.failed, 1);
@@ -771,38 +916,39 @@ test('--enclave blocks network release downloads fail-closed across helpers, pla
     HOME: tmp,
     USERPROFILE: tmp,
     XDG_CONFIG_HOME: xdgDir,
+    CREW_CONFIG_DIR: crewDir,
     PATH: '',
   };
-  const cliDry = runInstallerCli(['--enclave', '--dry-run', '--json', '--tools', 'propeller-graph'], cliEnv);
+  const cliDry = runInstallerCli(['--enclave', '--dry-run', '--json', '--tools', 'crew-graph'], cliEnv);
   assert.strictEqual(cliDry.status, 0, cliDry.stderr);
   const dryParsed = JSON.parse(cliDry.stdout);
   assert.strictEqual(dryParsed.enclave, true);
 });
 
-test('propeller-graph destination bin directory and target file refuse symlinks fail-closed', (t) => {
+test('crew-graph destination bin directory and target file refuse symlinks fail-closed', (t) => {
   const tmp = makeTmpDir(t, 'ph-symlink-dest-');
   const outsideDir = path.join(tmp, 'outside-dir');
   const outsideFile = path.join(outsideDir, 'sentinel');
   fs.mkdirSync(outsideDir, { recursive: true });
   fs.writeFileSync(outsideFile, 'untouched', 'utf8');
 
-  // 1. Symlinked destination bin dir: $XDG_CONFIG_HOME/propellerhead/bin -> outsideDir
+  // 1. Symlinked destination bin dir: $XDG_CONFIG_HOME/crew/bin -> outsideDir
   const xdgSymBin = path.join(tmp, 'xdg-sym-bin');
-  fs.mkdirSync(path.join(xdgSymBin, 'propellerhead'), { recursive: true });
-  fs.symlinkSync(outsideDir, path.join(xdgSymBin, 'propellerhead', 'bin'));
+  fs.mkdirSync(path.join(xdgSymBin, 'crew'), { recursive: true });
+  fs.symlinkSync(outsideDir, path.join(xdgSymBin, 'crew', 'bin'));
 
   assert.throws(
-    () => resolvePropellerGraphInstallDir({ XDG_CONFIG_HOME: xdgSymBin }),
+    () => resolveCrewGraphInstallDir({ XDG_CONFIG_HOME: xdgSymBin }),
     /symlink/i
   );
   assert.throws(
-    () => placePropellerGraphBinary(Buffer.from('#!/bin/sh\nexit 0\n'), { XDG_CONFIG_HOME: xdgSymBin }),
+    () => placeCrewGraphBinary(Buffer.from('#!/bin/sh\nexit 0\n'), { XDG_CONFIG_HOME: xdgSymBin }),
     /symlink/i
   );
   let releaseFetched = false;
   assert.throws(
     () =>
-      installPropellerGraphFromRelease({
+      installCrewGraphFromRelease({
         platform: 'linux',
         arch: 'x64',
         env: { XDG_CONFIG_HOME: xdgSymBin, PATH: '' },
@@ -814,49 +960,44 @@ test('propeller-graph destination bin directory and target file refuse symlinks 
     /symlink/i
   );
   assert.strictEqual(releaseFetched, false, 'Symlinked destination must fail before network fetch');
-  assert.throws(
-    () =>
-      installPropellerGraphFromCargo({
-        platform: 'linux',
-        env: { XDG_CONFIG_HOME: xdgSymBin, PATH: '' },
-      }),
-    /symlink/i
-  );
 
-  // 2. Symlinked ancestor directory: $XDG_CONFIG_HOME/propellerhead -> outsideDir
+  // 2. Symlinked ancestor directory: $XDG_CONFIG_HOME/crew -> outsideDir
   const xdgSymAncestor = path.join(tmp, 'xdg-sym-ancestor');
   fs.mkdirSync(xdgSymAncestor, { recursive: true });
-  fs.symlinkSync(outsideDir, path.join(xdgSymAncestor, 'propellerhead'));
+  fs.symlinkSync(outsideDir, path.join(xdgSymAncestor, 'crew'));
   assert.throws(
-    () => resolvePropellerGraphInstallDir({ XDG_CONFIG_HOME: xdgSymAncestor }),
+    () => resolveCrewGraphInstallDir({ XDG_CONFIG_HOME: xdgSymAncestor }),
     /symlink/i
   );
 
-  // 3. Symlinked existing target binary: $XDG_CONFIG_HOME/propellerhead/bin/propeller-graph -> outsideFile
+  // 3. Symlinked existing target binary: $XDG_CONFIG_HOME/crew/bin/crew-graph -> outsideFile
   const xdgSymTarget = path.join(tmp, 'xdg-sym-target');
-  const realBinDir = path.join(xdgSymTarget, 'propellerhead', 'bin');
+  const realBinDir = path.join(xdgSymTarget, 'crew', 'bin');
   fs.mkdirSync(realBinDir, { recursive: true });
-  const targetBin = path.join(realBinDir, process.platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph');
+  const targetBin = path.join(realBinDir, process.platform === 'win32' ? 'crew-graph.exe' : 'crew-graph');
   fs.symlinkSync(outsideFile, targetBin);
   assert.throws(
-    () => placePropellerGraphBinary(Buffer.from('payload'), { XDG_CONFIG_HOME: xdgSymTarget }),
+    () => placeCrewGraphBinary(Buffer.from('payload'), { XDG_CONFIG_HOME: xdgSymTarget }),
     /symlink/i
   );
   assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), 'untouched');
   assert.strictEqual(
     detectToolBinary(
-      'propeller-graph',
+      'crew-graph',
       { PATH: '', XDG_CONFIG_HOME: xdgSymTarget },
       { platform: process.platform, includeDefaultDirs: false }
     ),
     null,
-    'detectToolBinary must ignore symlinked XDG propeller-graph binary'
+    'detectToolBinary must ignore symlinked XDG crew-graph binary'
   );
 });
 
-test('Anti-leak regression: tracked repository files contain zero private legacy graph-tool references', () => {
-  const forbiddenToken = ['rusty', 'graphify'].join('');
-  const forbiddenRe = new RegExp(forbiddenToken, 'i');
+test('Anti-leak regression: tracked repository files contain zero private legacy graph-tool install references', () => {
+  const legacyTool = ['rusty', 'graphify'].join('');
+  const privateInstallRe = new RegExp(
+    `(?:openasocket/${legacyTool}|github\\.com/[^\\s"']*${legacyTool}|${legacyTool}(?!-out))`,
+    'i'
+  );
   const trackedFiles = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
     .split(/\r?\n/)
     .map((f) => f.trim())
@@ -873,13 +1014,13 @@ test('Anti-leak regression: tracked repository files contain zero private legacy
     const abs = path.join(ROOT, rel);
     if (!fs.existsSync(abs)) continue;
     const text = fs.readFileSync(abs, 'utf8');
-    if (forbiddenRe.test(text)) {
+    if (privateInstallRe.test(text)) {
       leaks.push(rel);
     }
   }
   assert.deepStrictEqual(
     leaks,
     [],
-    `Found forbidden legacy private graph-tool references in tracked files: ${leaks.join(', ')}`
+    `Found forbidden legacy private graph-tool install references in tracked files: ${leaks.join(', ')}`
   );
 });

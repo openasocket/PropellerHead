@@ -968,7 +968,7 @@ test('§4.5 crew-persona.json schema and scripts/install-all.js atomic drop-in p
       'engine/graph-query.js',
       'engine/observability-mcp.js',
     ],
-    nativeGraph: 'native/propeller-graph',
+    graphTool: 'crew-graph',
     toolInstaller: 'scripts/install-tools.js',
     datasets: ['postmortems-danluu', 'k8s-cloud-outages'],
     foundryBuiltins: [],

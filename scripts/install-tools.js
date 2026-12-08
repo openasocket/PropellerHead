@@ -28,10 +28,16 @@ const {
   copyFileSafe,
 } = require('../lib/fs-safe');
 const { getHomeDir } = require('../hooks/ensemble');
+const {
+  FLASHMOB_OWNER,
+  CREW_GRAPH_REPO_URL,
+  CREW_GRAPH_GIT_URL,
+  readGlobalGraphOwner,
+  resolveCrewGraphInstallDir,
+  isRegularExecutableNoSymlink,
+} = require('../lib/graph-owner');
 
 const ROOT = path.resolve(__dirname, '..');
-const PROPELLERHEAD_REPO_URL = 'https://github.com/openasocket/PropellerHead';
-const PROPELLER_GRAPH_MANIFEST_REL = path.join('native', 'propeller-graph', 'Cargo.toml');
 const SCHEMA_VERSION = 'propellerhead.install-tools.v1';
 const MAX_JSON_BYTES = 8192;
 const MAX_RELEASE_REDIRECTS = 5;
@@ -57,31 +63,31 @@ const RELEASE_TARGETS = Object.freeze({
     target: 'aarch64-apple-darwin',
     archiveExt: '.tar.gz',
     archiveFormat: 'tar.gz',
-    binaryName: 'propeller-graph',
+    binaryName: 'crew-graph',
   }),
   'darwin:x64': Object.freeze({
     target: 'x86_64-apple-darwin',
     archiveExt: '.tar.gz',
     archiveFormat: 'tar.gz',
-    binaryName: 'propeller-graph',
+    binaryName: 'crew-graph',
   }),
   'linux:x64': Object.freeze({
     target: 'x86_64-unknown-linux-gnu',
     archiveExt: '.tar.gz',
     archiveFormat: 'tar.gz',
-    binaryName: 'propeller-graph',
+    binaryName: 'crew-graph',
   }),
   'linux:arm64': Object.freeze({
     target: 'aarch64-unknown-linux-gnu',
     archiveExt: '.tar.gz',
     archiveFormat: 'tar.gz',
-    binaryName: 'propeller-graph',
+    binaryName: 'crew-graph',
   }),
   'win32:x64': Object.freeze({
     target: 'x86_64-pc-windows-msvc',
     archiveExt: '.zip',
     archiveFormat: 'zip',
-    binaryName: 'propeller-graph.exe',
+    binaryName: 'crew-graph.exe',
   }),
 });
 
@@ -114,11 +120,11 @@ const TOOL_CATALOG = Object.freeze({
     binaries: Object.freeze(['madge']),
     description: 'Circular dependency & module graph analyzer for JS/TS',
   }),
-  'propeller-graph': Object.freeze({
-    id: 'propeller-graph',
+  'crew-graph': Object.freeze({
+    id: 'crew-graph',
     category: 'graph',
-    binaries: Object.freeze(['propeller-graph']),
-    description: 'Pure-Rust multi-language code-graph indexer producing .propellerhead-graph/graph.json',
+    binaries: Object.freeze(['crew-graph']),
+    description: 'Standalone pure-Rust 25-language code-graph indexer (openasocket/crew-graph) producing .crew/graph.json',
   }),
   'ast-grep': Object.freeze({
     id: 'ast-grep',
@@ -181,28 +187,28 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
       Object.freeze({ manager: 'npm', args: Object.freeze(['install', '-g', 'madge']) }),
     ]),
   }),
-  'propeller-graph': Object.freeze({
-    homepage: PROPELLERHEAD_REPO_URL,
+  'crew-graph': Object.freeze({
+    homepage: CREW_GRAPH_REPO_URL,
     darwin: Object.freeze([
+      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
       Object.freeze({
         manager: 'cargo',
-        args: Object.freeze(['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml']),
+        args: Object.freeze(['install', '--git', CREW_GRAPH_GIT_URL, '--locked', 'crew-graph']),
       }),
-      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
     ]),
     linux: Object.freeze([
+      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
       Object.freeze({
         manager: 'cargo',
-        args: Object.freeze(['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml']),
+        args: Object.freeze(['install', '--git', CREW_GRAPH_GIT_URL, '--locked', 'crew-graph']),
       }),
-      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
     ]),
     win32: Object.freeze([
+      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
       Object.freeze({
         manager: 'cargo',
-        args: Object.freeze(['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml']),
+        args: Object.freeze(['install', '--git', CREW_GRAPH_GIT_URL, '--locked', 'crew-graph']),
       }),
-      Object.freeze({ manager: 'github-release', args: Object.freeze([]) }),
     ]),
   }),
   'ast-grep': Object.freeze({
@@ -316,48 +322,6 @@ function normalizeArch(rawArch) {
   throw new Error(`Unsupported architecture "${rawArch}". Expected x64 or arm64.`);
 }
 
-function readDefaultReleaseTag(rootDir = ROOT) {
-  try {
-    const pkgPath = path.join(path.resolve(rootDir || ROOT), 'package.json');
-    const raw = readRegularFileBounded(pkgPath, 256 * 1024, 'package.json');
-    const parsed = parseJsonPlainObject(raw, 'package.json');
-    const ver = typeof parsed.version === 'string' ? parsed.version.trim() : '';
-    if (ver && SAFE_RELEASE_TAG_RE.test(ver)) {
-      return ver.startsWith('v') ? ver : `v${ver}`;
-    }
-  } catch {
-    // fallback below
-  }
-  return 'v0.2.1';
-}
-
-function resolvePropellerGraphInstallDir(env = process.env) {
-  const safeEnv = env && typeof env === 'object' ? env : process.env;
-  const rawXdg = getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME');
-  let configBase = '';
-  if (rawXdg !== undefined && rawXdg !== null && String(rawXdg).trim() !== '') {
-    configBase = String(rawXdg).trim();
-  } else {
-    const home =
-      getEnvCaseInsensitive(safeEnv, 'HOME') ||
-      getEnvCaseInsensitive(safeEnv, 'USERPROFILE') ||
-      getHomeDir(safeEnv);
-    if (typeof home === 'string' && home.trim() !== '') {
-      configBase = path.join(home.trim(), '.config');
-    }
-  }
-  if (!configBase || CONTROL_CHAR_RE.test(configBase)) {
-    throw new Error('Unable to resolve valid XDG_CONFIG_HOME or HOME for propeller-graph installation');
-  }
-  const installDir = path.resolve(configBase, 'propellerhead', 'bin');
-  assertNoAncestorSymlinks(installDir, 'propeller-graph install dir');
-  const existing = assertNotSymlinkIfExists(installDir, 'propeller-graph install dir');
-  if (existing && !existing.isDirectory()) {
-    throw new Error(`Refusing non-directory propeller-graph install path: ${installDir}`);
-  }
-  return installDir;
-}
-
 function getReleaseAssetForPlatform(rawPlatform = process.platform, rawArch = process.arch, options = {}) {
   let platInput = rawPlatform;
   let archInput = rawArch;
@@ -373,19 +337,25 @@ function getReleaseAssetForPlatform(rawPlatform = process.platform, rawArch = pr
   const key = `${platform}:${arch}`;
   const spec = Object.prototype.hasOwnProperty.call(RELEASE_TARGETS, key) ? RELEASE_TARGETS[key] : null;
   if (!spec) {
-    throw new Error(`No prebuilt propeller-graph release asset defined for ${platform}/${arch}`);
+    throw new Error(`No prebuilt crew-graph release asset defined for ${platform}/${arch}`);
   }
 
-  const rawTag = opts.tag || opts.version || readDefaultReleaseTag(opts.rootDir || ROOT);
-  const cleanTag = String(rawTag || '').trim();
-  if (!cleanTag || !SAFE_RELEASE_TAG_RE.test(cleanTag)) {
-    throw new Error(`Invalid release tag "${String(rawTag)}"`);
+  const rawTag = opts.tag || opts.version || null;
+  let tag = 'latest';
+  let version = 'latest';
+  let baseReleaseUrl = `${CREW_GRAPH_REPO_URL}/releases/latest/download`;
+  if (rawTag !== null && String(rawTag).trim() !== '') {
+    const cleanTag = String(rawTag).trim();
+    if (!SAFE_RELEASE_TAG_RE.test(cleanTag)) {
+      throw new Error(`Invalid release tag "${String(rawTag)}"`);
+    }
+    tag = cleanTag.startsWith('v') ? cleanTag : `v${cleanTag}`;
+    version = tag.slice(1);
+    baseReleaseUrl = `${CREW_GRAPH_REPO_URL}/releases/download/${tag}`;
   }
-  const tag = cleanTag.startsWith('v') ? cleanTag : `v${cleanTag}`;
-  const version = tag.slice(1);
-  const assetName = `propeller-graph-${spec.target}${spec.archiveExt}`;
+
+  const assetName = `crew-graph-${spec.target}${spec.archiveExt}`;
   const checksumsName = 'SHA256SUMS.txt';
-  const baseReleaseUrl = `${PROPELLERHEAD_REPO_URL}/releases/download/${tag}`;
   const downloadUrl = `${baseReleaseUrl}/${assetName}`;
   const checksumsUrl = `${baseReleaseUrl}/${checksumsName}`;
 
@@ -536,7 +506,7 @@ function extractBinaryFromTarGz(archiveBuf, binaryName, maxBinaryBytes = MAX_REL
     const sizeRaw = readTarString(header, 124, 12);
     const size = sizeRaw ? parseInt(sizeRaw, 8) : 0;
     if (!Number.isFinite(size) || size < 0 || offset + 512 + size > tarBuf.length) {
-      throw new Error('Malformed tar archive header in propeller-graph release asset');
+      throw new Error('Malformed tar archive header in crew-graph release asset');
     }
 
     const typeByte = header[156];
@@ -655,7 +625,7 @@ function extractReleaseBinary(assetBuffer, releaseAsset, options = {}) {
   }
   const maxBinaryBytes = Number(options.maxBinaryBytes) > 0 ? Number(options.maxBinaryBytes) : MAX_RELEASE_BINARY_BYTES;
   const assetName = String((releaseAsset && releaseAsset.assetName) || '');
-  const binaryName = String((releaseAsset && releaseAsset.binaryName) || 'propeller-graph');
+  const binaryName = String((releaseAsset && releaseAsset.binaryName) || 'crew-graph');
 
   if (assetName.endsWith('.tar.gz') || assetName.endsWith('.tgz')) {
     return extractBinaryFromTarGz(assetBuffer, binaryName, maxBinaryBytes);
@@ -847,62 +817,42 @@ function fetchHttpsBufferSync(rawUrl, options = {}) {
   return Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(res.stdout || '');
 }
 
-function placePropellerGraphBinary(sourceOrBuffer, env = process.env, options = {}) {
+function placeCrewGraphBinary(sourceOrBuffer, env = process.env, options = {}) {
   const platform = normalizePlatform(options.platform || process.platform);
-  const installDir = resolvePropellerGraphInstallDir(env);
-  const binName = platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph';
+  const installDir = resolveCrewGraphInstallDir(env);
+  const binName = platform === 'win32' ? 'crew-graph.exe' : 'crew-graph';
   const destPath = path.join(installDir, binName);
 
-  assertNoAncestorSymlinks(destPath, 'propeller-graph destination');
-  assertNotSymlinkIfExists(installDir, 'propeller-graph install dir');
-  assertNotSymlinkIfExists(destPath, 'propeller-graph binary');
+  assertNoAncestorSymlinks(destPath, 'crew-graph destination');
+  assertNotSymlinkIfExists(installDir, 'crew-graph install dir');
+  assertNotSymlinkIfExists(destPath, 'crew-graph binary');
   fs.mkdirSync(installDir, { recursive: true, mode: 0o700 });
-  assertNoAncestorSymlinks(destPath, 'propeller-graph destination');
+  assertNoAncestorSymlinks(destPath, 'crew-graph destination');
 
   if (Buffer.isBuffer(sourceOrBuffer)) {
     if (sourceOrBuffer.length === 0 || sourceOrBuffer.length > MAX_RELEASE_BINARY_BYTES) {
       throw new Error(
-        `Refusing invalid propeller-graph binary size (${sourceOrBuffer.length} bytes; limit ${MAX_RELEASE_BINARY_BYTES})`
+        `Refusing invalid crew-graph binary size (${sourceOrBuffer.length} bytes; limit ${MAX_RELEASE_BINARY_BYTES})`
       );
     }
-    writeAtomicNoFollow(destPath, sourceOrBuffer, 'propeller-graph binary', 0o755);
+    writeAtomicNoFollow(destPath, sourceOrBuffer, 'crew-graph binary', 0o755);
   } else if (typeof sourceOrBuffer === 'string' && sourceOrBuffer.trim()) {
-    copyFileSafe(sourceOrBuffer, destPath, 'propeller-graph binary', null, 0o755);
+    copyFileSafe(sourceOrBuffer, destPath, 'crew-graph binary', null, 0o755);
   } else {
-    throw new Error('Invalid propeller-graph binary source');
+    throw new Error('Invalid crew-graph binary source');
   }
 
   return destPath;
 }
 
-function hasLocalPropellerGraphCrate(rootDir = ROOT) {
-  try {
-    const resolvedRoot = path.resolve(rootDir || ROOT);
-    const manifestPath = path.join(resolvedRoot, PROPELLER_GRAPH_MANIFEST_REL);
-    assertNoAncestorSymlinks(manifestPath, 'propeller-graph Cargo.toml', resolvedRoot);
-    const st = assertNotSymlinkIfExists(manifestPath, 'propeller-graph Cargo.toml');
-    return Boolean(st && st.isFile());
-  } catch {
-    return false;
+function installCrewGraphFromCargo(options = {}) {
+  if (options.enclave === true) {
+    throw new Error('Refusing network cargo git install in --enclave offline mode');
   }
-}
-
-function installPropellerGraphFromCargo(options = {}) {
   const platform = normalizePlatform(options.platform || process.platform);
   const rootDir = path.resolve(options.rootDir || ROOT);
   const env = scrubChildEnv(options.env || process.env, null, { extraStrip: EXTRA_PM_SCRUB_KEYS });
-  const enclave = Boolean(options.enclave);
-  const timeoutMs = Math.max(10000, Number(options.timeoutMs) || 120000);
-
-  // Validate destination directory for symlinks fail-closed before building
-  resolvePropellerGraphInstallDir(env);
-
-  const manifestPath = path.join(rootDir, PROPELLER_GRAPH_MANIFEST_REL);
-  assertNoAncestorSymlinks(manifestPath, 'propeller-graph Cargo.toml', rootDir);
-  const manifestStat = assertNotSymlinkIfExists(manifestPath, 'propeller-graph Cargo.toml');
-  if (!manifestStat || !manifestStat.isFile()) {
-    throw new Error(`Missing local propeller-graph manifest: ${manifestPath}`);
-  }
+  const timeoutMs = Math.max(10000, Number(options.timeoutMs) || 180000);
 
   const cargoBin =
     options.cargoBinary ||
@@ -911,9 +861,7 @@ function installPropellerGraphFromCargo(options = {}) {
     throw new Error('cargo executable not found on PATH');
   }
 
-  const cargoArgs = enclave
-    ? ['build', '--release', '--offline', '--manifest-path', manifestPath]
-    : ['build', '--release', '--manifest-path', manifestPath];
+  const cargoArgs = ['install', '--git', CREW_GRAPH_GIT_URL, '--locked', 'crew-graph'];
   const inv = resolveWindowsSafeInvocation(cargoBin, cargoArgs, env, {
     platform,
     includeDefaultDirs: options.includeDefaultDirs,
@@ -932,46 +880,41 @@ function installPropellerGraphFromCargo(options = {}) {
     if (!res || res.error || res.status !== 0) {
       const msg = res && res.error
         ? res.error.message
-        : String((res && (res.stderr || res.stdout)) || `cargo build exited ${res ? res.status : -1}`).trim();
+        : String((res && (res.stderr || res.stdout)) || `cargo install exited ${res ? res.status : -1}`).trim();
       throw new Error(msg.slice(0, 400));
     }
   } else {
     const cliRes = runSafeCli(inv.binary, inv.args, {
       cwd: rootDir,
       env,
-      enclave,
+      enclave: false,
       extraStrip: EXTRA_PM_SCRUB_KEYS,
       timeoutMs,
       resolvePath: false,
     });
     if (!cliRes.ok) {
-      const msg = String(cliRes.error || cliRes.stderr || cliRes.stdout || `cargo build exited ${cliRes.status}`).trim();
+      const msg = String(cliRes.error || cliRes.stderr || cliRes.stdout || `cargo install exited ${cliRes.status}`).trim();
       throw new Error(msg.slice(0, 400));
     }
   }
 
-  const binName = platform === 'win32' ? 'propeller-graph.exe' : 'propeller-graph';
-  const customTarget = getEnvCaseInsensitive(env, 'CARGO_TARGET_DIR');
-  const targetBase = customTarget && !CONTROL_CHAR_RE.test(String(customTarget))
-    ? path.resolve(rootDir, String(customTarget).trim())
-    : path.join(rootDir, 'native', 'propeller-graph', 'target');
-  const builtBinaryPath = path.join(targetBase, 'release', binName);
+  const installedPath =
+    detectToolBinary('crew-graph', env, { platform, includeDefaultDirs: options.includeDefaultDirs }) ||
+    path.join(
+      getEnvCaseInsensitive(env, 'HOME') || getEnvCaseInsensitive(env, 'USERPROFILE') || getHomeDir(env),
+      '.cargo',
+      'bin',
+      platform === 'win32' ? 'crew-graph.exe' : 'crew-graph'
+    );
 
-  assertNoAncestorSymlinks(builtBinaryPath, 'compiled propeller-graph binary');
-  const builtStat = assertNotSymlinkIfExists(builtBinaryPath, 'compiled propeller-graph binary');
-  if (!builtStat || !builtStat.isFile()) {
-    throw new Error(`Compiled propeller-graph binary not found at ${builtBinaryPath}`);
-  }
-
-  const destPath = placePropellerGraphBinary(builtBinaryPath, env, { platform });
   return {
     ok: true,
-    method: 'cargo-local',
-    installedPath: destPath,
+    method: 'cargo-git',
+    installedPath,
   };
 }
 
-function installPropellerGraphFromRelease(options = {}) {
+function installCrewGraphFromRelease(options = {}) {
   if (options.enclave === true) {
     throw new Error('Refusing network release download in --enclave offline mode');
   }
@@ -981,15 +924,15 @@ function installPropellerGraphFromRelease(options = {}) {
   const timeoutMs = Math.max(5000, Number(options.timeoutMs) || DEFAULT_HTTPS_TIMEOUT_MS);
 
   // Fail closed on symlinked destination before touching the network
-  const installDir = resolvePropellerGraphInstallDir(env);
+  const installDir = resolveCrewGraphInstallDir(env);
   const releaseAsset = getReleaseAssetForPlatform(platform, arch, {
     tag: options.tag,
     version: options.version,
     rootDir: options.rootDir || ROOT,
   });
   const destCandidate = path.join(installDir, releaseAsset.binaryName);
-  assertNoAncestorSymlinks(destCandidate, 'propeller-graph destination');
-  assertNotSymlinkIfExists(destCandidate, 'propeller-graph binary');
+  assertNoAncestorSymlinks(destCandidate, 'crew-graph destination');
+  assertNotSymlinkIfExists(destCandidate, 'crew-graph binary');
 
   const checksumsBuf = fetchHttpsBufferSync(releaseAsset.checksumsUrl, {
     env,
@@ -1010,7 +953,7 @@ function installPropellerGraphFromRelease(options = {}) {
 
   const verification = verifyBinarySha256(archiveBuf, checksumsText, releaseAsset.assetName);
   const binaryBuf = extractReleaseBinary(archiveBuf, releaseAsset);
-  const destPath = placePropellerGraphBinary(binaryBuf, env, { platform });
+  const destPath = placeCrewGraphBinary(binaryBuf, env, { platform });
 
   return {
     ok: true,
@@ -1142,34 +1085,37 @@ function isAstGrepSgBinary(candidatePath, env, options = {}) {
   return /\bast-grep\b/i.test(output);
 }
 
-function detectPropellerGraphXdgBinary(env = process.env, options = {}) {
+function detectCrewGraphManagedBinary(env = process.env, options = {}) {
   const safeEnv = env || {};
+  const hasExplicitCrewDir = getEnvCaseInsensitive(safeEnv, 'CREW_CONFIG_DIR') !== undefined;
   const hasExplicitXdg = getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME') !== undefined;
-  if (options.includeDefaultDirs === false && !hasExplicitXdg) {
+  if (options.includeDefaultDirs === false && !hasExplicitXdg && !hasExplicitCrewDir) {
     return null;
   }
   const platform = normalizePlatform(options.platform || process.platform);
+  const binNames = platform === 'win32'
+    ? ['crew-graph.exe', 'crew-graph']
+    : ['crew-graph'];
+
+  const candidateDirs = [];
   try {
-    const installDir = resolvePropellerGraphInstallDir(safeEnv);
-    const binNames = platform === 'win32'
-      ? ['propeller-graph.exe', 'propeller-graph']
-      : ['propeller-graph'];
-    for (const name of binNames) {
-      const candidate = path.join(installDir, name);
-      try {
-        assertNoAncestorSymlinks(candidate, 'propeller-graph binary');
-        const st = fs.lstatSync(candidate);
-        if (st.isSymbolicLink() || !st.isFile()) continue;
-        if (platform !== 'win32') {
-          fs.accessSync(candidate, fs.constants.X_OK);
-        }
-        return candidate;
-      } catch {
-        // try next
-      }
-    }
+    candidateDirs.push(resolveCrewGraphInstallDir(safeEnv));
   } catch {
     return null;
+  }
+
+  const rawXdg = getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME');
+  if (typeof rawXdg === 'string' && rawXdg.trim() !== '' && !CONTROL_CHAR_RE.test(rawXdg)) {
+    candidateDirs.push(path.resolve(rawXdg.trim(), 'propellerhead', 'bin'));
+  }
+
+  for (const dir of candidateDirs) {
+    for (const name of binNames) {
+      const candidate = path.join(dir, name);
+      if (isRegularExecutableNoSymlink(candidate, path.dirname(dir))) {
+        return candidate;
+      }
+    }
   }
   return null;
 }
@@ -1186,8 +1132,8 @@ function detectToolBinary(toolId, env = process.env, options = {}) {
     }
     return found;
   }
-  if (toolId === 'propeller-graph') {
-    return detectPropellerGraphXdgBinary(env, options);
+  if (toolId === 'crew-graph') {
+    return detectCrewGraphManagedBinary(env, options);
   }
   return null;
 }
@@ -1223,7 +1169,7 @@ function selectTargetTools({ tools = [], categories = [] } = {}) {
   return allIds.filter((id) => wantedCats.has(TOOL_CATALOG[id].category));
 }
 
-function resolvePropellerGraphInstallCommand({
+function resolveCrewGraphInstallCommand({
   platform = process.platform,
   arch = process.arch,
   managers = {},
@@ -1232,23 +1178,8 @@ function resolvePropellerGraphInstallCommand({
   tag = undefined,
 } = {}) {
   const plat = normalizePlatform(platform);
-  const recipe = TOOL_INSTALL_RECIPES['propeller-graph'];
+  const recipe = TOOL_INSTALL_RECIPES['crew-graph'];
   const resolvedRoot = path.resolve(rootDir || ROOT);
-
-  if (managers.cargo && hasLocalPropellerGraphCrate(resolvedRoot)) {
-    const cargoArgs = enclave
-      ? ['build', '--release', '--offline', '--manifest-path', 'native/propeller-graph/Cargo.toml']
-      : ['build', '--release', '--manifest-path', 'native/propeller-graph/Cargo.toml'];
-    return {
-      manager: 'cargo',
-      installMethod: 'cargo-local',
-      binary: managers.cargo,
-      args: cargoArgs,
-      display: `${path.basename(managers.cargo)} ${cargoArgs.join(' ')}`,
-      note: null,
-      homepage: recipe.homepage,
-    };
-  }
 
   if (enclave) {
     return {
@@ -1258,7 +1189,7 @@ function resolvePropellerGraphInstallCommand({
       binary: null,
       args: [],
       display: null,
-      note: 'Refusing network release download in --enclave offline mode (local cargo + native/propeller-graph/Cargo.toml required).',
+      note: 'Refusing network release download or cargo git install for crew-graph in --enclave offline mode.',
       homepage: recipe.homepage,
       suggestedManagers: ['cargo'],
     };
@@ -1277,6 +1208,18 @@ function resolvePropellerGraphInstallCommand({
       releaseAsset: asset,
     };
   } catch (err) {
+    if (managers.cargo) {
+      const cargoArgs = ['install', '--git', CREW_GRAPH_GIT_URL, '--locked', 'crew-graph'];
+      return {
+        manager: 'cargo',
+        installMethod: 'cargo-git',
+        binary: managers.cargo,
+        args: cargoArgs,
+        display: `${path.basename(managers.cargo)} ${cargoArgs.join(' ')}`,
+        note: null,
+        homepage: recipe.homepage,
+      };
+    }
     return {
       manager: null,
       installMethod: null,
@@ -1301,8 +1244,8 @@ function resolveInstallCommand(toolId, {
   isRoot = (typeof process.getuid === 'function' ? process.getuid() === 0 : false),
 } = {}) {
   const plat = normalizePlatform(platform);
-  if (toolId === 'propeller-graph') {
-    return resolvePropellerGraphInstallCommand({
+  if (toolId === 'crew-graph') {
+    return resolveCrewGraphInstallCommand({
       platform: plat,
       arch,
       managers,
@@ -1417,6 +1360,11 @@ function buildInstallPlan(options = {}) {
   const arch = options.arch || process.arch;
   const enclave = Boolean(options.enclave);
   const rootDir = options.rootDir || ROOT;
+  const globalOwner = readGlobalGraphOwner({ env, crewConfigDir: options.crewConfigDir });
+  const explicitCrewGraphRequested =
+    Array.isArray(options.tools) &&
+    options.tools.some((t) => String(t || '').trim().toLowerCase() === 'crew-graph');
+
   const managers = options.managers || detectPackageManagers(env, {
     platform,
     includeDefaultDirs: options.includeDefaultDirs,
@@ -1435,6 +1383,29 @@ function buildInstallPlan(options = {}) {
     const installedPath = options.skipDetectInstalled
       ? null
       : detectToolBinary(id, env, { platform, includeDefaultDirs: options.includeDefaultDirs });
+
+    if (id === 'crew-graph' && globalOwner.ownedByFlashmob && !explicitCrewGraphRequested) {
+      return {
+        id,
+        category: spec.category,
+        binaries: [...spec.binaries],
+        installed: Boolean(installedPath),
+        installedPath: installedPath || null,
+        action: 'managed-by-crew-flashmob',
+        managedBy: FLASHMOB_OWNER,
+        ownedByFlashmob: true,
+        manager: null,
+        installMethod: null,
+        enclaveBlocked: false,
+        binary: null,
+        args: [],
+        command: null,
+        note: 'Graph tooling is owned by crew-flashmob ($CREW_CONFIG_DIR/graph-owner.json). Manage via CrewFlashMob (`crew-flashmob graph status` / `crew-flashmob graph refresh`), or pass `--tools crew-graph` to install explicitly.',
+        homepage: CREW_GRAPH_REPO_URL,
+        suggestedManagers: [],
+      };
+    }
+
     const plan = resolveInstallCommand(id, {
       platform,
       arch,
@@ -1454,6 +1425,12 @@ function buildInstallPlan(options = {}) {
       action: installedPath
         ? 'already-installed'
         : (plan && plan.binary ? 'install' : 'manual-required'),
+      ...(id === 'crew-graph'
+        ? {
+            managedBy: globalOwner.ownedByFlashmob ? FLASHMOB_OWNER : null,
+            ownedByFlashmob: globalOwner.ownedByFlashmob,
+          }
+        : {}),
       manager: plan ? plan.manager : null,
       installMethod: plan && plan.installMethod ? plan.installMethod : null,
       enclaveBlocked: Boolean(plan && plan.enclaveBlocked),
@@ -1470,9 +1447,12 @@ function buildInstallPlan(options = {}) {
     schema: SCHEMA_VERSION,
     platform,
     enclave,
+    graphOwner: globalOwner.owner || null,
+    ownedByFlashmob: globalOwner.ownedByFlashmob,
     managers: Object.keys(managers).sort(),
     totalSelected: items.length,
     alreadyInstalled: items.filter((i) => i.installed).length,
+    managedByOwner: items.filter((i) => i.action === 'managed-by-crew-flashmob').length,
     toInstall: items.filter((i) => i.action === 'install').length,
     manualRequired: items.filter((i) => i.action === 'manual-required').length,
     items,
@@ -1491,6 +1471,12 @@ function executeInstallPlan(plan, options = {}) {
 
   const results = [];
   for (const item of plan.items) {
+    if (item.action === 'managed-by-crew-flashmob') {
+      const rec = { ...item, status: 'skipped-managed', ok: true };
+      results.push(rec);
+      if (onProgress) onProgress(rec);
+      continue;
+    }
     if (item.action === 'already-installed') {
       const rec = { ...item, status: 'skipped-installed', ok: true };
       results.push(rec);
@@ -1523,10 +1509,10 @@ function executeInstallPlan(plan, options = {}) {
       continue;
     }
 
-    if (item.id === 'propeller-graph' && (item.installMethod === 'cargo-local' || item.installMethod === 'github-release' || item.manager === 'github-release')) {
+    if (item.id === 'crew-graph' && (item.installMethod === 'cargo-git' || item.installMethod === 'github-release' || item.manager === 'github-release')) {
       try {
-        const installed = item.installMethod === 'cargo-local'
-          ? installPropellerGraphFromCargo({
+        const installed = item.installMethod === 'cargo-git'
+          ? installCrewGraphFromCargo({
               platform: plan.platform,
               rootDir,
               env,
@@ -1537,7 +1523,7 @@ function executeInstallPlan(plan, options = {}) {
               inheritStdio: options.inheritStdio,
               spawnFn: options.spawnFn,
             })
-          : installPropellerGraphFromRelease({
+          : installCrewGraphFromRelease({
               platform: plan.platform,
               arch: options.arch || process.arch,
               rootDir,
@@ -1603,15 +1589,19 @@ function executeInstallPlan(plan, options = {}) {
   const installedCount = results.filter((r) => r.status === 'installed').length;
   const failedCount = results.filter((r) => r.status === 'failed').length;
   const manualCount = results.filter((r) => r.status === 'manual-required').length;
+  const managedCount = results.filter((r) => r.status === 'skipped-managed').length;
   return {
     schema: SCHEMA_VERSION,
     platform: plan.platform,
     dryRun,
     enclave,
+    graphOwner: plan.graphOwner || null,
+    ownedByFlashmob: Boolean(plan.ownedByFlashmob),
     managers: plan.managers,
     summary: {
       total: plan.totalSelected,
       alreadyInstalled: plan.alreadyInstalled,
+      managedByOwner: managedCount,
       installed: installedCount,
       wouldInstall: results.filter((r) => r.status === 'would-install').length,
       failed: failedCount,
@@ -1739,6 +1729,8 @@ function formatReportJson(report) {
     platform: report.platform,
     dryRun: report.dryRun,
     enclave: Boolean(report.enclave),
+    graphOwner: report.graphOwner || null,
+    ownedByFlashmob: Boolean(report.ownedByFlashmob),
     managers: report.managers,
     summary: report.summary,
     results: (report.results || []).map((r) => ({
@@ -1820,7 +1812,9 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
       inheritStdio: !opts.json && !opts.dryRun,
       onProgress: (rec) => {
         if (opts.json) return;
-        if (rec.status === 'skipped-installed') {
+        if (rec.status === 'skipped-managed') {
+          stdout.write(`  [managed] ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) owned by ${rec.managedBy || 'crew-flashmob'} (manage via \`crew-flashmob graph refresh\`)\n`);
+        } else if (rec.status === 'skipped-installed') {
           stdout.write(`  [ok]      ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) already installed at ${rec.installedPath}\n`);
         } else if (rec.status === 'would-install') {
           stdout.write(`  [plan]    ${rec.id.padEnd(19)} (${rec.category.padEnd(7)}) -> ${rec.command}\n`);
@@ -1854,8 +1848,8 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
     );
     if (!opts.dryRun && s.installed > 0) {
       const hint = plan.platform === 'win32'
-        ? 'Ensure %XDG_CONFIG_HOME%\\propellerhead\\bin, %USERPROFILE%\\.cargo\\bin, %USERPROFILE%\\AppData\\Roaming\\npm, and %USERPROFILE%\\scoop\\shims are on PATH.'
-        : 'Ensure ~/.config/propellerhead/bin, ~/.local/bin, and ~/.cargo/bin are on PATH, then run `npm run check:tools` to verify.';
+        ? 'Ensure %CREW_CONFIG_DIR%\\bin, %XDG_CONFIG_HOME%\\crew\\bin, %USERPROFILE%\\.cargo\\bin, %USERPROFILE%\\AppData\\Roaming\\npm, and %USERPROFILE%\\scoop\\shims are on PATH.'
+        : 'Ensure ~/.config/crew/bin, ~/.local/bin, and ~/.cargo/bin are on PATH, then run `npm run check:tools` to verify.';
       stdout.write(`Tip: ${hint}\n`);
     }
   }
@@ -1882,16 +1876,16 @@ module.exports = {
   ALLOWED_WIN_PATHEXT,
   SCRUBBED_ENV_KEYS,
   EXTRA_PM_SCRUB_KEYS,
-  resolvePropellerGraphInstallDir,
+  resolveCrewGraphInstallDir,
   getReleaseAssetForPlatform,
   parseSha256Sums,
   verifyBinarySha256,
   extractReleaseBinary,
   fetchHttpsBufferAsync,
   fetchHttpsBufferSync,
-  placePropellerGraphBinary,
-  installPropellerGraphFromCargo,
-  installPropellerGraphFromRelease,
+  placeCrewGraphBinary,
+  installCrewGraphFromCargo,
+  installCrewGraphFromRelease,
   filterWindowsPathext,
   scrubChildEnv,
   findExecutable,

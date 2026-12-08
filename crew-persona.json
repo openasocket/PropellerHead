@@ -52,7 +52,7 @@
       "engine/graph-query.js",
       "engine/observability-mcp.js"
     ],
-    "nativeGraph": "native/propeller-graph",
+    "graphTool": "crew-graph",
     "toolInstaller": "scripts/install-tools.js",
     "datasets": ["postmortems-danluu", "k8s-cloud-outages"],
     "foundryBuiltins": []

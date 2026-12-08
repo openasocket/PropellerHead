@@ -49,8 +49,6 @@
     "engine/",
     "hooks/",
     "lib/",
-    "native/propeller-graph/Cargo.toml",
-    "native/propeller-graph/src/",
     "pi-extension/",
     "rules/",
     "scripts/install-all.js",

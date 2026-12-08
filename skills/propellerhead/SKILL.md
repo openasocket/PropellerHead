@@ -21,7 +21,7 @@ Read targets, `.propellerhead.json`, `.neckbeard.json` (`boundaries`, `architect
 ## Graph Navigation & SlopTimize (On-Demand)
 
 - **SlopTimize (`st`):** If `ST_DISABLED!=1`, `CREW_SLOPTIMIZE_MODE!=disabled`, `command -v st`, prefix cmds with `st` & lazy-load `sloptimize.md` (`$CREW_SLOPTIMIZE_PROMPT` / `executiveModel.sloptimizePromptPath` in `$CREW_CONFIG_DIR/registry.json`), else zero `st` prefixing.
-- **Graph Nav:** Cross-file flows (skip unconfigured/single-file/grep/non-code): if `CREW_GRAPH_NAVIGATION_MODE!=disabled`, `command -v st propeller-graph`, `test -f .propellerhead-graph/graph.json` or `st graph stats`, lazy-load `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT` / `executiveModel.graphNavigationPromptPath`), else skip cleanly.
+- **Graph Nav:** Cross-file flows (skip unconfigured/single-file/grep/non-code): if `CREW_GRAPH_NAVIGATION_MODE!=disabled`, `command -v st crew-graph`, `test -f .crew/graph.json` or `st graph stats`, lazy-load `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT` / `executiveModel.graphNavigationPromptPath`), else skip cleanly (read-only if `crew-flashmob`).
 
 ## The Decomposition Ladder
 

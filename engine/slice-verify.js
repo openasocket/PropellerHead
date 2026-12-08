@@ -26,13 +26,14 @@ const {
 } = require('../hooks/decomp');
 const { detectHarness } = require('../hooks/ensemble');
 const {
+  DEFAULT_GRAPH_REL,
   DEFAULT_GIT_WINDOW,
   MAX_GIT_WINDOW,
   DEFAULT_TOP,
   MAX_TOP,
   DEFAULT_MAX_GRAPH_BYTES,
   normalizeRelPath,
-  resolvePropellerGraphBin,
+  resolveCrewGraphBin,
   loadCodeGraph,
   scanStaticNodeDependencies,
   buildGraphModel,
@@ -41,11 +42,15 @@ const {
   analyzeGitCoupling,
   auditArchitecture,
 } = require('./arch-audit');
+const {
+  PERSONA_GRAPH_OWNER,
+  resolveEffectiveGraphOwnership,
+  resolveExistingGraphStore,
+} = require('../lib/graph-owner');
 
 const SCHEMA_VERSION = 'propellerhead.slice-verify.v1';
 const DEFAULT_SLICES_REL = '.propellerhead.json';
 const DEFAULT_RAINMAKER_REL = '.rainmaker.json';
-const DEFAULT_GRAPH_REL = path.join('.propellerhead-graph', 'graph.json');
 
 const MAX_SLICE_MINUTES = 20;
 const MAX_REVIEW_ROUNDS = 3;
@@ -1113,36 +1118,44 @@ function runCouplingChecks(resolvedRoot, loadedSlices, options) {
     for (const n of g.fileNodes) mergedNodes.add(n);
     for (const [k, w] of g.edgeWeights.entries()) mergedEdges.set(k, (mergedEdges.get(k) || 0) + w);
   } else {
-    const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
-    assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
-    let st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+    const env = options.env || process.env;
+    const ownership = resolveEffectiveGraphOwnership(resolvedRoot, {
+      env,
+      crewConfigDir: options.crewConfigDir,
+    });
+    let existingStore = resolveExistingGraphStore(resolvedRoot);
 
     const shouldAttemptGraphBuild =
-      (options.buildGraph === true || !st) &&
+      (options.buildGraph === true || !existingStore.found) &&
       options.noBuildGraph !== true &&
-      options.disableCliAnalyzers !== true;
+      options.disableCliAnalyzers !== true &&
+      !ownership.ownedByFlashmob;
 
     if (shouldAttemptGraphBuild) {
-      const propellerBin = resolvePropellerGraphBin(options.env || process.env, resolvedRoot);
-      if (propellerBin) {
+      const crewBin = resolveCrewGraphBin(env);
+      if (crewBin) {
         const buildTimeoutMs =
           Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
             ? Math.min(60000, Math.max(100, Math.floor(Number(options.timeoutMs))))
             : 30000;
-        runSafeCli(propellerBin, ['build', '--root', resolvedRoot, '--json'], {
-          cwd: resolvedRoot,
-          env: options.env || process.env,
-          enclave: Boolean(options.enclave),
-          timeoutMs: buildTimeoutMs,
-        });
-        assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
-        st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+        runSafeCli(
+          crewBin,
+          ['build', '--root', resolvedRoot, '--owner', PERSONA_GRAPH_OWNER, '--respect-owner', '--json'],
+          {
+            cwd: resolvedRoot,
+            env,
+            enclave: Boolean(options.enclave),
+            timeoutMs: buildTimeoutMs,
+          }
+        );
+        existingStore = resolveExistingGraphStore(resolvedRoot);
       }
     }
 
-    if (st) {
-      const g = loadCodeGraph(defaultGraph, resolvedRoot, {
+    if (existingStore.found) {
+      const g = loadCodeGraph(existingStore.path, resolvedRoot, {
         maxGraphBytes: options.maxGraphBytes ?? DEFAULT_MAX_GRAPH_BYTES,
+        source: existingStore.source,
       });
       graphLoadedFromCodeGraph = true;
       codeGraphCrossFileEdges = g.crossFileEdgeCount;

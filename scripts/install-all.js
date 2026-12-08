@@ -175,7 +175,7 @@ function getHomeDir(env = process.env) {
 }
 
 const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const ALLOWED_TOOLING_KEYS = new Set(['engine', 'nativeGraph', 'toolInstaller', 'datasets', 'foundryBuiltins']);
+const ALLOWED_TOOLING_KEYS = new Set(['engine', 'graphTool', 'toolInstaller', 'datasets', 'foundryBuiltins']);
 const SAFE_TOOLING_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const CANONICAL_DROPIN_DESCRIPTOR_FIELDS = Object.freeze([
   'schemaVersion',
@@ -270,8 +270,18 @@ function validateOptionalToolingMetadata(tooling, rootDir = null) {
       validateToolingPathEntry(tooling.engine, 'engine', rootDir);
     }
   }
-  if (Object.prototype.hasOwnProperty.call(tooling, 'nativeGraph') && tooling.nativeGraph !== undefined) {
-    validateToolingPathEntry(tooling.nativeGraph, 'nativeGraph', rootDir, { expectDirectory: true });
+  if (Object.prototype.hasOwnProperty.call(tooling, 'graphTool') && tooling.graphTool !== undefined) {
+    const gt = tooling.graphTool;
+    if (
+      typeof gt !== 'string' ||
+      gt.length === 0 ||
+      gt !== gt.trim() ||
+      /[\0\x01-\x1f\x7f/\\:]/.test(gt) ||
+      gt.includes('..') ||
+      !SAFE_TOOLING_ID_RE.test(gt)
+    ) {
+      throw new Error('Invalid crew-persona.json: "tooling.graphTool" must be a clean tool identifier');
+    }
   }
   if (Object.prototype.hasOwnProperty.call(tooling, 'toolInstaller') && tooling.toolInstaller !== undefined) {
     validateToolingPathEntry(tooling.toolInstaller, 'toolInstaller', rootDir);
@@ -1598,8 +1608,8 @@ function formatUsage() {
     '  --mirror-skills                       Mirror standalone skills into ~/.codex/skills and ~/.grok/skills (default prunes duplicates)',
     '  --sloptimize[=auto|enabled|disabled]  Configure SlopTimize (st) token-savings mode (default: CREW_SLOPTIMIZE_MODE or auto)',
     '  --no-sloptimize                       Disable SlopTimize (st) token savings',
-    '  --graph-nav[=auto|enabled|disabled]   Configure PropellerGraph (propeller-graph) graph-navigation mode (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
-    '  --no-graph-nav                        Disable PropellerGraph (propeller-graph) graph navigation',
+    '  --graph-nav[=auto|enabled|disabled]   Configure CrewGraph (crew-graph) graph-navigation mode (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
+    '  --no-graph-nav                        Disable CrewGraph (crew-graph) graph navigation',
     '  --dry-run                             Print planned actions without writing files',
     '  --pull                                Opt in to git pull --ff-only origin main --tags before syncing',
     '  --no-pull                             Skip git pull before syncing harnesses (default)',

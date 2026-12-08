@@ -746,10 +746,12 @@ test('remediation regressions: 64-char slug termination, wide-wave FlashMob atom
   assert.strictEqual(JSON.parse(badHostFail.stderr).ok, false);
 });
 
-test('.propellerhead-graph/graph.json ingestion via loadCodeGraph and symlink refusal in slice-verify', (t) => {
+test('.crew/graph.json ingestion via loadCodeGraph, legacy fallback, and symlink refusal in slice-verify', (t) => {
   const tmp = makeTmpDir(t, 'ph-sv-graph-');
   writeFiles(tmp, {
-    '.propellerhead-graph/graph.json': JSON.stringify({
+    '.crew/graph.json': JSON.stringify({
+      schema: 'crew.code-graph.v1',
+      owner: 'propellerhead',
       nodes: [
         { id: 'src/alpha.js', file: 'src/alpha.js' },
         { id: 'src/beta.js', file: 'src/beta.js' },
@@ -770,17 +772,46 @@ test('.propellerhead-graph/graph.json ingestion via loadCodeGraph and symlink re
     rootDir: tmp,
     gitCoupling: false,
     disableCliAnalyzers: true,
+    crewConfigDir: tmp,
   });
   assert.strictEqual(res.rawReport.summary.passed, true);
-  assert.deepStrictEqual(res.rawReport.gates.coupling.sources, ['propeller-graph']);
+  assert.deepStrictEqual(res.rawReport.gates.coupling.sources, ['crew-graph']);
   assert.ok(
     res.rawReport.gates.coupling.semanticWarnings.some(
       (w) => w.kind === 'parallel-import-coupling' && w.sliceA === 'S-ALPHA' && w.sliceB === 'S-BETA'
     ),
-    'expected parallel-import-coupling warning loaded from .propellerhead-graph/graph.json'
+    'expected parallel-import-coupling warning loaded from .crew/graph.json'
   );
 
-  // Symlinked .propellerhead-graph directory must fail closed
+  // Legacy .propellerhead-graph/graph.json read-only fallback still works
+  const tmpLegacy = makeTmpDir(t, 'ph-sv-legacy-');
+  writeFiles(tmpLegacy, {
+    '.propellerhead-graph/graph.json': JSON.stringify({
+      schema: 'propellerhead.code-graph.v1',
+      nodes: [
+        { id: 'src/alpha.js', file: 'src/alpha.js' },
+        { id: 'src/beta.js', file: 'src/beta.js' },
+      ],
+      edges: [
+        { from: 'src/alpha.js', to: 'src/beta.js', relation: 'imports', weight: 1 },
+      ],
+    }),
+    '.propellerhead.json': JSON.stringify({
+      dagSlices: [
+        makeValidSlice('S-ALPHA', { filesInScope: ['src/alpha.js'] }),
+        makeValidSlice('S-BETA', { filesInScope: ['src/beta.js'] }),
+      ],
+    }),
+  });
+  const legacyRes = verifySlices({
+    rootDir: tmpLegacy,
+    gitCoupling: false,
+    disableCliAnalyzers: true,
+    crewConfigDir: tmpLegacy,
+  });
+  assert.deepStrictEqual(legacyRes.rawReport.gates.coupling.sources, ['propeller-graph']);
+
+  // Symlinked .crew directory must fail closed
   const outside = makeTmpDir(t, 'ph-sv-graph-outside-');
   writeFiles(outside, {
     'graph.json': JSON.stringify({ nodes: [], edges: [] }),
@@ -791,7 +822,7 @@ test('.propellerhead-graph/graph.json ingestion via loadCodeGraph and symlink re
       dagSlices: [makeValidSlice('S1', { filesInScope: ['src/a.js'] })],
     }),
   });
-  fs.symlinkSync(outside, path.join(tmpSym, '.propellerhead-graph'));
+  fs.symlinkSync(outside, path.join(tmpSym, '.crew'));
 
   assert.throws(
     () => verifySlices({ rootDir: tmpSym, gitCoupling: false, disableCliAnalyzers: true }),

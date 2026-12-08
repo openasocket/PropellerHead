@@ -1,8 +1,9 @@
 'use strict';
 
 // Local architecture, coupling, temporal git co-change, layer-boundary, and DAG slice audit engine.
-// Consumes .propellerhead-graph/graph.json (via propeller-graph), optional shell-free CLI analyzers,
-// bounded git history, and a pure-Node static require()/import fallback in compact <= 8 KiB JSON.
+// Consumes .crew/graph.json via crew-graph (with read-only fallback for .propellerhead-graph/graph.json
+// and rustygraphify-out/graph.json), optional shell-free CLI analyzers, bounded git history, and a
+// pure-Node static require()/import fallback in compact <= 8 KiB JSON.
 
 const fs = require('fs');
 const path = require('path');
@@ -32,9 +33,19 @@ const {
 } = require('../lib/fs-safe');
 const { validateDagSlices } = require('../hooks/decomp');
 const { findExecutableOnPath } = require('../hooks/tooling');
+const {
+  PERSONA_GRAPH_OWNER,
+  FLASHMOB_OWNER,
+  CREW_GRAPH_STORE_REL,
+  CREW_GRAPH_STORE_POSIX,
+  FLASHMOB_REFRESH_COMMAND,
+  resolveEffectiveGraphOwnership,
+  resolveExistingGraphStore,
+  resolveCrewGraphBin,
+} = require('../lib/graph-owner');
 
 const SCHEMA_VERSION = 'propellerhead.arch-audit.v1';
-const DEFAULT_GRAPH_REL = path.join('.propellerhead-graph', 'graph.json');
+const DEFAULT_GRAPH_REL = CREW_GRAPH_STORE_REL;
 const DEFAULT_LAYERS_REL = '.neckbeard.json';
 const DEFAULT_SLICES_REL = '.propellerhead.json';
 
@@ -59,7 +70,9 @@ const IGNORED_DIRS = new Set([
   '.local',
   '.maestro',
   '.ai-audit',
+  '.crew',
   '.propellerhead-graph',
+  'rustygraphify-out',
   '.sloptimize',
   'target',
   'vendor',
@@ -255,60 +268,6 @@ function summarizeCommunities(communitiesRaw, cohesionRaw, nodeToFile) {
   };
 }
 
-function getEnvCaseInsensitive(env, key) {
-  if (!env || typeof env !== 'object') return undefined;
-  if (Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined) {
-    return env[key];
-  }
-  const upper = key.toUpperCase();
-  for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper && v !== undefined) return v;
-  }
-  return undefined;
-}
-
-function isRegularExecutableNoSymlink(candidatePath) {
-  if (typeof candidatePath !== 'string' || !candidatePath.trim() || /[\r\n\0]/.test(candidatePath)) {
-    return false;
-  }
-  try {
-    const resolved = path.resolve(candidatePath);
-    assertNoAncestorSymlinks(resolved, 'propeller-graph binary');
-    const st = fs.lstatSync(resolved);
-    if (st.isSymbolicLink() || !st.isFile()) return false;
-    if (process.platform !== 'win32') {
-      fs.accessSync(resolved, fs.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function resolvePropellerGraphBin(env = process.env, _rootDir = null) {
-  const safeEnv = env || process.env;
-  const fromPath = findExecutableOnPath('propeller-graph', safeEnv);
-  if (fromPath) return fromPath;
-
-  const rawXdg = String(getEnvCaseInsensitive(safeEnv, 'XDG_CONFIG_HOME') || '').trim();
-  const rawHome = String(
-    getEnvCaseInsensitive(safeEnv, 'HOME') || getEnvCaseInsensitive(safeEnv, 'USERPROFILE') || ''
-  ).trim();
-  const configBase = rawXdg || (rawHome ? path.join(rawHome, '.config') : '');
-  if (!configBase || /[\r\n\0]/.test(configBase)) return null;
-
-  const binDir = path.join(configBase, 'propellerhead', 'bin');
-  const binNames =
-    process.platform === 'win32' ? ['propeller-graph.exe', 'propeller-graph'] : ['propeller-graph'];
-  for (const binName of binNames) {
-    const candidate = path.join(binDir, binName);
-    if (isRegularExecutableNoSymlink(candidate)) {
-      return path.resolve(candidate);
-    }
-  }
-  return null;
-}
-
 function loadCodeGraph(graphPath, rootDir, options = {}) {
   const maxBytes = options.maxGraphBytes !== undefined ? options.maxGraphBytes : DEFAULT_MAX_GRAPH_BYTES;
   const stopDir = computeStopDir(graphPath, rootDir);
@@ -379,9 +338,16 @@ function loadCodeGraph(graphPath, rootDir, options = {}) {
   }
 
   const communitySummary = summarizeCommunities(parsed.communities, parsed.cohesion_scores, nodeToFile);
+  const schema = typeof parsed.schema === 'string' ? parsed.schema : null;
+  const owner = typeof parsed.owner === 'string' ? parsed.owner : null;
+  const source =
+    options.source ||
+    (schema === 'propellerhead.code-graph.v1' ? 'propeller-graph' : 'crew-graph');
 
   return {
-    source: 'propeller-graph',
+    source,
+    schema,
+    owner,
     fileNodes,
     edgeWeights,
     crossFileEdgeCount,
@@ -1781,56 +1747,81 @@ function auditArchitecture(options = {}) {
   let cliInfo = { used: [], skipped: [], fileNodes: new Set(), edgeWeights: new Map() };
   const preCliSkipped = [];
 
+  const env = options.env || process.env;
+  const ownership = resolveEffectiveGraphOwnership(resolvedRoot, {
+    env,
+    crewConfigDir: options.crewConfigDir,
+  });
+
   let graphLoadedFromCodeGraph = false;
   let codeGraphCrossFileEdges = 0;
+  let graphStorePath = CREW_GRAPH_STORE_POSIX;
+  let loadedGraphOwner = null;
 
   if (options.graphPath) {
     const resolvedGraph = resolveUserPath(options.graphPath, resolvedRoot);
+    graphStorePath = normalizeRelPath(resolvedGraph, resolvedRoot) || path.basename(resolvedGraph);
     const g = loadCodeGraph(resolvedGraph, resolvedRoot, options);
     graphLoadedFromCodeGraph = true;
     codeGraphCrossFileEdges = g.crossFileEdgeCount;
+    loadedGraphOwner = g.owner || null;
     communitySummary = g.communitySummary;
     sourcesUsed.push(g.source);
     for (const n of g.fileNodes) mergedNodes.add(n);
     for (const [k, w] of g.edgeWeights.entries()) addEdge(mergedEdges, k.split('\0')[0], k.split('\0')[1], w);
   } else {
-    const defaultGraph = path.join(resolvedRoot, DEFAULT_GRAPH_REL);
-    assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
-    let st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
+    let existingStore = resolveExistingGraphStore(resolvedRoot);
 
     const shouldAttemptGraphBuild =
-      (options.buildGraph === true || !st) &&
+      (options.buildGraph === true || !existingStore.found) &&
       options.noBuildGraph !== true &&
       options.disableCliAnalyzers !== true;
 
     if (shouldAttemptGraphBuild) {
-      const propellerBin = resolvePropellerGraphBin(options.env || process.env, resolvedRoot);
-      if (propellerBin) {
-        const buildTimeoutMs =
-          Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
-            ? Math.min(60000, Math.max(100, Math.floor(Number(options.timeoutMs))))
-            : 30000;
-        const buildRes = runSafeCli(propellerBin, ['build', '--root', resolvedRoot, '--json'], {
-          cwd: resolvedRoot,
-          env: options.env || process.env,
-          enclave: Boolean(options.enclave),
-          timeoutMs: buildTimeoutMs,
+      if (ownership.ownedByFlashmob) {
+        preCliSkipped.push({
+          tool: 'crew-graph',
+          reason: 'owned-by-crew-flashmob',
+          owner: FLASHMOB_OWNER,
+          delegateCommand: FLASHMOB_REFRESH_COMMAND,
         });
-        if (!buildRes.ok) {
-          preCliSkipped.push({
-            tool: 'propeller-graph',
-            reason: buildRes.timedOut ? 'timeout' : `exit-${buildRes.status ?? 'err'}`,
-          });
+      } else {
+        const crewBin = resolveCrewGraphBin(env);
+        if (crewBin) {
+          const buildTimeoutMs =
+            Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+              ? Math.min(60000, Math.max(100, Math.floor(Number(options.timeoutMs))))
+              : 30000;
+          const buildRes = runSafeCli(
+            crewBin,
+            ['build', '--root', resolvedRoot, '--owner', PERSONA_GRAPH_OWNER, '--respect-owner', '--json'],
+            {
+              cwd: resolvedRoot,
+              env,
+              enclave: Boolean(options.enclave),
+              timeoutMs: buildTimeoutMs,
+            }
+          );
+          if (!buildRes.ok) {
+            preCliSkipped.push({
+              tool: 'crew-graph',
+              reason: buildRes.timedOut ? 'timeout' : `exit-${buildRes.status ?? 'err'}`,
+            });
+          }
+          existingStore = resolveExistingGraphStore(resolvedRoot);
         }
-        assertNoAncestorSymlinks(defaultGraph, 'graph.json', resolvedRoot);
-        st = assertNotSymlinkIfExists(defaultGraph, 'graph.json');
       }
     }
 
-    if (st) {
-      const g = loadCodeGraph(defaultGraph, resolvedRoot, options);
+    if (existingStore.found) {
+      graphStorePath = existingStore.rel;
+      const g = loadCodeGraph(existingStore.path, resolvedRoot, {
+        ...options,
+        source: existingStore.source,
+      });
       graphLoadedFromCodeGraph = true;
       codeGraphCrossFileEdges = g.crossFileEdgeCount;
+      loadedGraphOwner = g.owner || null;
       communitySummary = g.communitySummary;
       sourcesUsed.push(g.source);
       for (const n of g.fileNodes) mergedNodes.add(n);
@@ -1899,11 +1890,23 @@ function auditArchitecture(options = {}) {
     { rootDir: resolvedRoot }
   );
 
+  const effectiveOwner = ownership.owner || loadedGraphOwner || null;
+  const effectiveOwnedByFlashmob =
+    ownership.ownedByFlashmob || effectiveOwner === FLASHMOB_OWNER;
+
+  const graphOwnership = {
+    owner: effectiveOwner,
+    ownedByFlashmob: effectiveOwnedByFlashmob,
+    storePath: graphStorePath,
+    ...(effectiveOwnedByFlashmob ? { refreshCommand: FLASHMOB_REFRESH_COMMAND } : {}),
+  };
+
   const rawReport = {
     ok: true,
     schema: SCHEMA_VERSION,
     enclave: Boolean(options.enclave),
     sources: sourcesUsed,
+    graphOwnership,
     cliAnalyzers: {
       used: cliInfo.used,
       skipped: cliInfo.skipped,
@@ -1947,6 +1950,7 @@ function auditArchitecture(options = {}) {
     schema: SCHEMA_VERSION,
     enclave: Boolean(options.enclave),
     sources: sourcesUsed,
+    graphOwnership,
     summary: rawReport.summary,
     communities: {
       communityCount: communitySummary.communityCount,
@@ -2190,7 +2194,7 @@ module.exports = {
   computeStopDir,
   stripJsComments,
   extractModuleSpecifiers,
-  resolvePropellerGraphBin,
+  resolveCrewGraphBin,
   loadCodeGraph,
   scanStaticNodeDependencies,
   parseDepcruiseOutput,

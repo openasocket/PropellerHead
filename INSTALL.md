@@ -53,10 +53,10 @@ node scripts/install-all.js --harnesses=pi,opencode
 - **Default behavior:** Duplicate standalone `propellerhead*` directories under `~/.codex/skills/` and `~/.grok/skills/` are **pruned by default** so Codex and Grok do not double-load skills already provided by the installed plugin bundle.
 - `--mirror-skills` — Opt in to explicitly mirroring standalone skill directories into `~/.codex/skills/` and `~/.grok/skills/` alongside the plugin install.
 
-### Tooling Integration (`st` & PropellerGraph)
+### Tooling Integration (`st` & `crew-graph`)
 
 - `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token-savings integration.
-- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure PropellerGraph (`propeller-graph`) graph-navigation mode.
+- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure CrewGraph (`crew-graph`) graph-navigation mode.
 - **Resolution precedence (`hooks/tooling.js`):**
   1. CLI flag (`--sloptimize` / `--no-sloptimize`, `--graph-nav` / `--no-graph-nav`)
   2. Environment overrides `CREW_SLOPTIMIZE_MODE` / `CREW_GRAPH_NAVIGATION_MODE` (plus `ST_DISABLED=1` forcing `sloptimize=disabled`)
@@ -113,15 +113,15 @@ npm run install:tools -- --category graph
 ```
 
 - **Supported tools (7) by category:**
-  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `propeller-graph` (native Rust graph engine in `native/propeller-graph/`, 20+ languages, installed via SHA-256-verified GitHub Release binary or local `cargo install --path native/propeller-graph`), `ast-grep` (`sg`)
+  - `graph`: `dependency-cruiser` (`depcruise`), `madge`, `crew-graph` (standalone pure-Rust 25-language graph engine at [`openasocket/crew-graph`](https://github.com/openasocket/crew-graph) producing `.crew/graph.json`, installed via SHA-256-verified GitHub Release binary into `$CREW_CONFIG_DIR/bin` / `~/.config/crew/bin` or `cargo install --git https://github.com/openasocket/crew-graph.git --locked crew-graph`; automatically defers to `crew-flashmob` when `$CREW_CONFIG_DIR/graph-owner.json` has `"owner": "crew-flashmob"` unless `--tools crew-graph` is passed), `ast-grep` (`sg`)
   - `rust`: `cargo-modules`, `cargo-bloat`
   - `diagram`: `d2`
-- **CLI flags:** `--check` / `--list` (installed vs. missing status), `--dry-run` (preview install plan without mutating the system), `--category <graph|rust|diagram|all>`, `--tools <id[,id...]>`, `--platform <darwin|linux|win32>` (dry-run target override), `--no-sudo` (skip Linux root package managers and use user-space managers only), `--fail-fast`, `--json`.
+- **CLI flags:** `--check` / `--list` (installed vs. missing status), `--dry-run` (preview install plan without mutating the system), `--category <graph|rust|diagram|all>`, `--tools <id[,id...]>`, `--platform <darwin|linux|win32>` (dry-run target override), `--no-sudo` (skip Linux root package managers and use user-space managers only), `--enclave` (block network release/git downloads), `--fail-fast`, `--json`.
 - **Safety invariants:** Executes native package managers (`brew`, `apt-get`, `winget`, `scoop`, `npm`, `cargo`) using `shell: false` with strict `argv` arrays, scrubbed child environments, zero `curl | sh` or `wget | sh` pipes, and zero `Math.random()`.
 
-- **Graph query CLI (`engine/graph-query.js`):** Build and query `.propellerhead-graph/graph.json` via `npm run graph:build` / `npm run graph:query` (`build`, `stats`, `query`, `path`, `god-nodes`, `communities`), delegating to `propeller-graph` with pure-Node fallback.
+- **Graph query CLI (`engine/graph-query.js`):** Build and query `.crew/graph.json` via `npm run graph:build` / `npm run graph:query` (`build`, `stats`, `deps`, `rdeps`, `blast-radius`, `cycles`, `symbol`), passing `--owner propellerhead --respect-owner` to `crew-graph` with read-only fallback for `.propellerhead-graph/graph.json` and `rustygraphify-out/graph.json` and deferral to `crew-flashmob graph refresh` when `crew-flashmob` owns the graph.
 - **Crew Auto-Discovery (`"tooling"`), Offline Datasets & Observability Fencing**
 
-- **`crew-persona.json` `"tooling"` discovery:** Declares strictly relative, repo-contained paths (`"engine": "engine/arch-audit.js"`, `"toolInstaller": "scripts/install-tools.js"`, `"datasets": ["postmortems-danluu", "k8s-cloud-outages"]`, `"foundryBuiltins": []`). `scripts/install-all.js` validates these paths fail-closed (rejecting traversal, absolute paths, and URLs) while stripping `tooling` and `installerTargets` from `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`.
+- **`crew-persona.json` `"tooling"` discovery:** Declares strictly relative, repo-contained paths (`"engine": [...]`, `"graphTool": "crew-graph"`, `"toolInstaller": "scripts/install-tools.js"`, `"datasets": ["postmortems-danluu", "k8s-cloud-outages"]`, `"foundryBuiltins": []`). `scripts/install-all.js` validates these paths/identifiers fail-closed (rejecting traversal, absolute paths, and URLs) while stripping `tooling` and `installerTargets` from `$CREW_CONFIG_DIR/registry/personas/propellerhead.json`.
 - **Offline SHA-256 datasets (`$CREW_CONFIG_DIR/datasets/`):** `engine/postmortem-corpus.js` queries SHA-256-verified offline corpora (`postmortems-danluu`, `k8s-cloud-outages`, synced via `crew datasets sync`) with `O_NOFOLLOW` containment, `--enclave` air-gapped operation, and a compact built-in 9-class fallback (`builtin-propellerhead-v1`).
 - **Read-only observability fencing (`engine/observability-mcp.js`):** Provides read-only `sentry`, `otel`, and `loki` MCP recipes enforcing **`INV-16` env-var-only auth** (`SENTRY_AUTH_TOKEN`, `OTEL_TRACE_ENDPOINT`, `LOKI_URL`, plus optional scope/host/header env vars; zero inline credentials), `<untrusted_external_human_data source="...">` payload fencing (`<= 8 KiB` default / `16 KiB` hard cap), and fail-closed `--enclave` denial.
