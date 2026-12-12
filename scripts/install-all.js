@@ -167,7 +167,7 @@ const GIT_SAFE_CONFIG_ARGS = [
 function readCurrentVersion() {
   const raw = readRegularFileBounded(path.join(ROOT, 'package.json'), 1024 * 1024, 'package.json', ROOT);
   const parsed = parseJsonPlainObject(raw, 'package.json');
-  return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.2.2';
+  return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.2.3';
 }
 
 function getHomeDir(env = process.env) {
