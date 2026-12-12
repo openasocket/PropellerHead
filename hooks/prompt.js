@@ -39,6 +39,7 @@ const {
   formatGainReport,
 } = require('./decomp');
 const { runMemoryInspectorCommand } = require('./memory');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
 
 function parseCommand(prompt) {
   const raw = String(prompt || '').trim();
@@ -295,6 +296,12 @@ function _handleActivatedPrompt(input, env = process.env) {
 
 async function main() {
   const input = await readInput();
+  try {
+    maybeSpawnBackgroundUpdateCheck({
+      env: process.env,
+      harness: (input && input.harness) || null,
+    });
+  } catch { /* best-effort */ }
   const _activatedOut = _handleActivatedPrompt(input, process.env);
   if (_activatedOut !== null) {
     if (_activatedOut) emitContext('UserPromptSubmit', _activatedOut);

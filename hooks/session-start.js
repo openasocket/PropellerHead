@@ -25,6 +25,19 @@ const {
 const { readProjectConfig, formatProjectContext, formatVibesIncidentContext } = require('./decomp');
 const { DIGEST_TOKEN_BUDGET, formatCompactMemoryDigest } = require('./memory');
 const { formatStandaloneToolingContext } = require('./tooling');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
+
+function triggerSoloAutoUpdate(input = {}, env = process.env, opts = {}) {
+  try {
+    return maybeSpawnBackgroundUpdateCheck({
+      env,
+      harness: (input && input.harness) || null,
+      ...opts,
+    });
+  } catch {
+    return { spawned: false, reason: 'error' };
+  }
+}
 
 function buildFullPropellerheadContext(input = {}, env = process.env, ensembleInfoOverride = null, levelOverride = null) {
   const safeInput = input || {};
@@ -61,13 +74,14 @@ function buildFullPropellerheadContext(input = {}, env = process.env, ensembleIn
   return text;
 }
 
-module.exports = { buildFullPropellerheadContext, buildFullContext: buildFullPropellerheadContext };
+module.exports = { buildFullPropellerheadContext, buildFullContext: buildFullPropellerheadContext, triggerSoloAutoUpdate };
 
 if (require.main === module) {
   (async () => {
     const input = await readInput();
     const sessionId = input.session_id || input.sessionId || '';
     const cwd = input.cwd || process.cwd();
+    triggerSoloAutoUpdate(input, process.env);
     const act = _act.resolveActivation('propellerhead', sessionId, process.env, {
       personaStateDir: typeof stateDir === 'function' ? stateDir() : null,
       defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
