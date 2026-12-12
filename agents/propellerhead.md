@@ -8,7 +8,7 @@ description: >
   conflict-free dependency DAG or trace failures to their root state transition
   and required invariant.
 disallowedTools: Agent, Task, TeamCreate
-maxTurns: 30
+maxTurns: 500
 ---
 
 # PropellerHead Subagent (`Decomp Danny` / `Decomp Dani`)

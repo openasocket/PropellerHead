@@ -41,8 +41,8 @@ PropellerHead/
 ├── .opencode/
 │   └── plugins/propellerhead.mjs       # OpenCode & Kilo Code adapter
 ├── agents/
-│   ├── propellerhead.md                # Native subagent definition (@propellerhead / Decomp Danny & Dani)
-│   └── propellerhead-postmortem.md     # Read-only Post-Mortem Analysis & Pre-Mortem subagent
+│   ├── propellerhead.md                # Native subagent definition (@propellerhead / Decomp Danny & Dani, maxTurns: 500)
+│   └── propellerhead-postmortem.md     # Read-only Post-Mortem Analysis & Pre-Mortem subagent (maxTurns: 500; aligned with CrewFlashMob v0.8.8 hardMax = 500)
 ├── assets/
 │   ├── app-icon.png                    # 512x512 app icon
 │   ├── apple-touch-icon.png            # 180x180 Apple touch icon
@@ -205,3 +205,4 @@ PropellerHead/
 5. `node scripts/install-all.js --dry-run --json` and `npm pack --dry-run` succeed cleanly in CI across Ubuntu, macOS, and Windows.
 6. Persona, agent, and rule instructions (`AGENTS.md`, `skills/propellerhead/SKILL.md`, `agents/propellerhead.md`, `.github/copilot-instructions.md`, `rules/propellerhead.mdc`) enforce structured bulleted commit bodies + single-line `Crew:` trailers and explicit written Markdown release notes via `gh release create --notes`/`--notes-file` (never bare `--generate-notes`).
 7. `INV-08` context-budget & safe local installer invariants hold: `test/context-budget.test.js` and `test/install-tools.test.js` pass, `node scripts/install-tools.js --check --json` and `node scripts/install-tools.js --dry-run --json` succeed cleanly, and all 6 `engine/` CLIs emit valid compact JSON `<= 8192` UTF-8 bytes by default.
+8. CrewFlashMob v0.8.8 turn-cap floor invariant holds: primary and audit subagents in `agents/*.md` declare `maxTurns >= 500` (and any read-only verifier/reviewer agents `>= 350`), runtime/engine code declares no `maxTurns`/`max_turns` cap `< 350`, and `AGENTS.md`, `agents/*.md`, `skills/*/SKILL.md`, and `rules/*.mdc` contain zero soft tool-call caps (locked by `test/context-budget.test.js`).

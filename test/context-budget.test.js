@@ -14,6 +14,8 @@ const ROOT = path.resolve(__dirname, '..');
 const MAX_SKILL_DESC_BYTES = 140;
 const MAX_CONTEXT_FILE_BYTES = 24576; // 24 KiB
 const MAX_ENGINE_JSON_BYTES = 8192; // 8 KiB
+const CREW_FLASHMOB_HARD_MAX_TURNS = 500;
+const CREW_FLASHMOB_READONLY_MIN_TURNS = 350;
 
 const DATASET_EXTENSIONS = new Set([
   '.csv',
@@ -657,6 +659,82 @@ test('--help contract test for every CLI entrypoint declared in crew-persona.jso
       const byteLen = Buffer.byteLength(res.stdout || '', 'utf8');
       assert.ok(byteLen > 0 && byteLen <= MAX_ENGINE_JSON_BYTES, `${scriptRel} ${flag} bytes=${byteLen}`);
       assert.match(res.stdout, /Usage:/, `${scriptRel} ${flag} must include Usage:`);
+    }
+  }
+});
+
+test('agent turn caps meet CrewFlashMob v0.8.8 floors and skills/agents/rules contain zero soft tool-call caps', () => {
+  const agentsDir = path.join(ROOT, 'agents');
+  const agentFiles = fs
+    .readdirSync(agentsDir, { withFileTypes: true })
+    .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
+    .map((ent) => ent.name)
+    .sort();
+
+  for (const required of ['propellerhead.md', 'propellerhead-postmortem.md']) {
+    assert.ok(agentFiles.includes(required), `Missing required agent definition: agents/${required}`);
+  }
+
+  for (const agentFile of agentFiles) {
+    const rel = `agents/${agentFile}`;
+    const raw = fs.readFileSync(path.join(agentsDir, agentFile), 'utf8');
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `${rel} missing YAML frontmatter`);
+
+    const turnEntries = [];
+    for (const line of fmMatch[1].split(/\r?\n/)) {
+      const m = line.match(/^(?:maxTurns|max_turns):[ \t]*(.+)$/);
+      if (m) {
+        turnEntries.push(m[1].trim());
+      }
+    }
+
+    assert.strictEqual(turnEntries.length, 1, `${rel} must declare exactly one maxTurns/max_turns frontmatter field`);
+    assert.match(turnEntries[0], /^\d+$/, `${rel} maxTurns must be a positive integer (got "${turnEntries[0]}")`);
+    const maxTurns = Number.parseInt(turnEntries[0], 10);
+    assert.ok(maxTurns > 0, `${rel} maxTurns must be > 0`);
+
+    const isReadOnlyVerifier =
+      /(?:verifier|reviewer)/i.test(agentFile) && !/(?:postmortem|audit)/i.test(agentFile);
+    const minRequired = isReadOnlyVerifier ? CREW_FLASHMOB_READONLY_MIN_TURNS : CREW_FLASHMOB_HARD_MAX_TURNS;
+    assert.ok(
+      maxTurns >= minRequired,
+      `${rel} maxTurns=${maxTurns} is below CrewFlashMob v0.8.8 floor (${minRequired})`
+    );
+  }
+
+  const runtimeTurnCapRe = /\b(?:maxTurns|max_turns)\b[ \t]*[:=][ \t]*(\d+)\b/g;
+  for (const dirName of ['engine', 'hooks', 'lib', 'scripts']) {
+    for (const filePath of walkFiles(path.join(ROOT, dirName))) {
+      const rel = path.relative(ROOT, filePath);
+      const src = fs.readFileSync(filePath, 'utf8');
+      runtimeTurnCapRe.lastIndex = 0;
+      let m;
+      while ((m = runtimeTurnCapRe.exec(src)) !== null) {
+        const cap = Number.parseInt(m[1], 10);
+        assert.ok(
+          cap >= CREW_FLASHMOB_READONLY_MIN_TURNS,
+          `${rel} declares turn cap ${cap} < ${CREW_FLASHMOB_READONLY_MIN_TURNS}`
+        );
+      }
+    }
+  }
+
+  const softToolCapPatterns = [
+    /\b(?:at most|maximum|max|no more than|limited to|limit to|capped at|cap at)[ \t]+\d+[ \t]+tool[ \t-]?calls?\b/i,
+    /\b\d+[ \t]+tool[ \t-]?calls?[ \t]+(?:max|maximum|cap|limit)\b/i,
+  ];
+  const promptTargets = [
+    path.join(ROOT, 'AGENTS.md'),
+    ...walkFiles(path.join(ROOT, 'agents')).filter((f) => f.endsWith('.md')),
+    ...walkFiles(path.join(ROOT, 'skills')).filter((f) => path.basename(f) === 'SKILL.md'),
+    ...walkFiles(path.join(ROOT, 'rules')).filter((f) => f.endsWith('.mdc')),
+  ];
+  for (const filePath of promptTargets) {
+    const rel = path.relative(ROOT, filePath);
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const re of softToolCapPatterns) {
+      assert.strictEqual(re.test(content), false, `${rel} must not contain soft tool-call caps (${re})`);
     }
   }
 });
