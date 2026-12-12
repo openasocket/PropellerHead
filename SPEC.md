@@ -19,7 +19,7 @@ PropellerHead/
 ├── README.md                           # 8-section documentation, dual-adaptive hero/badges/seals, gates & FAQ
 ├── SPEC.md                             # This engineering specification
 ├── crew-persona.json                   # §4.5 self-describing drop-in persona descriptor + 9-harness installerTargets + relative "tooling" auto-discovery metadata
-├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.2.3", bin: propellerhead-sync)
+├── package.json                        # Zero-dependency Node package ("name": "propellerhead", "version": "0.2.4", bin: propellerhead-sync)
 ├── plugin.json                         # Root plugin manifest (Antigravity / Grok; no hooks key)
 ├── gemini-extension.json               # Gemini CLI manifest (contextFileName: "AGENTS.md")
 ├── .claude-plugin/
@@ -65,7 +65,9 @@ PropellerHead/
 │   ├── variant-scan.js                 # Sibling-variant pattern/regex sweeps (ast-grep / pure-Node) & --symptom-traps scanner
 │   └── observability-mcp.js            # Read-only Sentry/OTel/Loki recipes, INV-16 env-var-only auth & <untrusted_external_human_data> fencing
 ├── lib/
-│   └── fs-safe.js                      # Symlink-refusal, bounded O_NOFOLLOW reads, strict JSON parse, atomic O_EXCL writes, safe copies
+│   ├── auto-update.js                  # Solo 24h daily auto-update checker/updater (defers to CrewFlashMob when active, 0o600 atomic state, hardened git clone)
+│   ├── fs-safe.js                      # Symlink-refusal, bounded O_NOFOLLOW reads, strict JSON parse, atomic O_EXCL writes, safe copies
+│   └── graph-owner.js                  # Single-writer crew-graph ownership & CrewFlashMob deferral coordinator
 ├── pi-extension/
 │   ├── index.js                        # Pi & Oh My Pi TUI status bar & /propellerhead (/danny, /decomp) commands
 │   └── package.json                    # Pi extension package manifest
@@ -114,6 +116,7 @@ PropellerHead/
 └── test/
     ├── activation.test.js              # Standalone standby default, one-shot, /crew on|off, disable-model-invocation
     ├── antigravity-mode.test.js        # Antigravity 1x/4x flag parsing, dry-run, round-trip, symlink fail-closed, manifest sync
+    ├── auto-update.test.js             # Hermetic 24h solo auto-update, CrewFlashMob deferral, enclave/desktop/dirty-worktree guards, CLI & hook wiring
     ├── arch-audit.test.js              # Tarjan SCCs, hotspots, instability, layer/slice coupling, --git-coupling, <= 8 KiB cap
     ├── context-budget.test.js          # <= 140B skill desc, <= 24 KiB context files, 0B standby hooks, tooling discovery, static security, <= 8 KiB CLIs
     ├── cursor.test.js                  # Cursor manifests, cursor-adapter.js exit-2 deny, Cursor sync & peer detection

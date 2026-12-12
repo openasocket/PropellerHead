@@ -27,7 +27,7 @@
   <img src="https://img.shields.io/badge/post--mortem-Root--Proven%20Analysis%20(0%20Symptom%20Traps)-0d1b2a?style=flat-square&labelColor=08111d&color=f59e0b" alt="Root-Proven Analysis (0 Symptom Traps)">
   <img src="https://img.shields.io/badge/variants-Sibling%20Flow%20Scan%20%26%20Invariants-0d1b2a?style=flat-square&labelColor=08111d&color=2563eb" alt="Sibling Flow Scan & Invariants">
   <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20Local%20Telemetry-0d1b2a?style=flat-square&labelColor=08111d&color=38bdf8" alt="VIBES Audit & Local Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.2.3%20%C2%B7%20AGPL--3.0-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.2.3 · AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.2.4%20%C2%B7%20AGPL--3.0-0d1b2a?style=flat-square&labelColor=08111d&color=0284c7" alt="v0.2.4 · AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -270,7 +270,8 @@ node scripts/install-all.js --dry-run --json
 ```
 
 - **Key flags:** `--harness <id[,id...]>` / `--harnesses` (`claude`, `codex`, `copilot`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `cursor`), `--antigravity-mode=skills|agents` (or `--antigravity-skills` / `--antigravity-agents`; defaults to 1× `skills`), `--mirror-skills` (default prunes duplicate standalone `propellerhead*` skills in Codex/Grok), `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize`, `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav`, `--pull` (opt-in fast-forward on clean `main` with `origin`; default `--no-pull`), `--dry-run`, `--json`.
-- **Key environment variables:** `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$COPILOT_HOME`, `$CURSOR_CONFIG_DIR`, `$CREW_CONFIG_DIR` (defaults to **`~/.config/crew`**), `$XDG_CONFIG_HOME` (defaults to `~/.config`), `CREW_ANTIGRAVITY_MODE`, `CREW_SLOPTIMIZE_MODE`, `CREW_GRAPH_NAVIGATION_MODE`, `ST_DISABLED=1`.
+- **Key environment variables:** `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$COPILOT_HOME`, `$CURSOR_CONFIG_DIR`, `$CREW_CONFIG_DIR` (defaults to **`~/.config/crew`**), `$XDG_CONFIG_HOME` (defaults to `~/.config`), `CREW_ANTIGRAVITY_MODE`, `CREW_SLOPTIMIZE_MODE`, `CREW_GRAPH_NAVIGATION_MODE`, `ST_DISABLED=1`, `CREW_AUTO_UPDATE=0` / `PROPELLERHEAD_AUTO_UPDATE=0`.
+- **Solo Daily Auto-Update (`lib/auto-update.js`):** When PropellerHead is installed solo (no active CrewFlashMob persona updater), `SessionStart` / `UserPromptSubmit` perform a `< 1 ms`, `0`-byte non-blocking check and spawn a detached background updater every **24h** (`1..168h` via `node lib/auto-update.js config --interval-hours <n>`) in CLI harnesses; automatically yields (`deferred_to_flashmob`) when CrewFlashMob owns persona updates, never overwrites dirty git checkouts, and hard-blocks under `CREW_ENCLAVE=1` / `CREW_NO_NETWORK=1` / `CREW_APP=1`.
 
 ### Native Harness CLI Install Commands
 
