@@ -25,7 +25,12 @@ Perform a deterministic **Reverse Decomposition (5-Whys + Fault-Tree Post-Mortem
    - Search every module connected via `architecture.flows` for sibling instances of the same structural pattern (`variantsFound`).
    - For cross-file caller/reachability sweeps in standalone mode (skip single-file edits, non-code, or unconfigured repos), validate first (`command -v st crew-graph` and `test -f .crew/graph.json` or `st graph stats`); only when configured & active, lazy-load `graph-navigation.md` via `$CREW_GRAPH_NAVIGATION_PROMPT` or `executiveModel.graphNavigationPromptPath` in `$CREW_CONFIG_DIR/registry.json`, else skip cleanly (passing `--owner propellerhead --respect-owner`, read-only if `crew-flashmob` owns the graph)—and never rely on graph edges alone to rule out copy-pasted sibling variants.
    - If out-of-scope variant clusters exist in other subsystems, append a censored `"kind": "variant-cluster"` record to `.rainmaker-inbox.jsonl`.
-5. **Lock the Permanent Invariant & Emit Spec for `NeckBeard`:**
+5. **Verify Multi-File Refactor Invariants (When Failures Follow Symbol Relocations or Module Splits):**
+   - Require every multi-file refactor brief and post-mortem fix spec to specify upfront:
+     1. Backward-compatible package-root re-export aliases (`__init__.py` / `index.*`) for relocated symbols;
+     2. An explicit circular-import avoidance strategy (e.g., `if TYPE_CHECKING:` guards or dependency inversion) before code edits begin;
+     3. The repository-native import style convention (absolute vs. relative imports consistent with sibling modules).
+6. **Lock the Permanent Invariant & Emit Spec for `NeckBeard`:**
    - Record the post-mortem causal chain (`PM-<NN>` or `IR-<NN>`) and permanent invariant (`INV-<NN>`) with its regression `testFile` in `.propellerhead.json`.
    - Emit `[PROPELLERHEAD-SPEC id=<id> mode=postmortem slices=<N> invariant=<INV-id>]` specifying the one root fix and the hostile-input regression test that fails if the invariant is removed.
 
