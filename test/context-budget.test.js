@@ -738,3 +738,56 @@ test('agent turn caps meet CrewFlashMob v0.8.8 floors and skills/agents/rules co
     }
   }
 });
+
+test('primary skill and AGENTS.md include <= 480 B standalone Micro-Spark hook beside SlopTimize and Graph Nav', () => {
+  const MAX_MICROSPARK_HOOK_BYTES = 480;
+  const requiredTokens = [
+    'CREW_MICROSPARK!=off/0/false',
+    'CREW_MICROSPARK_STANDALONE!=0/false',
+    '$CREW_CONFIG_DIR/microspark.json',
+    '0t skip',
+    'crew-flashmob microspark',
+    '--persona propellerhead',
+    'W1/W2',
+    'architecture design',
+    'cross-subsystem audit',
+    'state-machine edge cases',
+    'refactor',
+    '0-tool check',
+    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=.. | hypothesis=.. | check=..',
+    'persona-contract|toggle',
+  ];
+
+  for (const rel of ['skills/propellerhead/SKILL.md', 'AGENTS.md']) {
+    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const start = content.indexOf('## Graph Navigation');
+    assert.notStrictEqual(start, -1, `${rel} missing "## Graph Navigation" heading`);
+    const rest = content.slice(start);
+    const nextHeading = rest.indexOf('\n## ', 1);
+    const section = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trimEnd();
+    const lines = section.split(/\r?\n/);
+
+    const slopIdx = lines.findIndex((line) => line.startsWith('- **SlopTimize:**'));
+    const graphIdx = lines.findIndex((line) => line.startsWith('- **Graph Nav:**'));
+    const sparkIdx = lines.findIndex((line) => line.startsWith('- **Micro-Spark:**'));
+
+    assert.ok(slopIdx >= 0, `${rel} missing - **SlopTimize:** bullet`);
+    assert.ok(graphIdx >= 0, `${rel} missing - **Graph Nav:** bullet`);
+    assert.strictEqual(
+      sparkIdx,
+      graphIdx + 1,
+      `${rel} - **Micro-Spark:** must appear immediately after - **Graph Nav:**`
+    );
+
+    const microSparkLine = lines[sparkIdx];
+    const byteLen = Buffer.byteLength(microSparkLine, 'utf8');
+    assert.ok(
+      byteLen > 0 && byteLen <= MAX_MICROSPARK_HOOK_BYTES,
+      `${rel} Micro-Spark bullet is ${byteLen} UTF-8 bytes (max ${MAX_MICROSPARK_HOOK_BYTES})`
+    );
+
+    for (const token of requiredTokens) {
+      assert.ok(microSparkLine.includes(token), `${rel} Micro-Spark bullet missing token: ${token}`);
+    }
+  }
+});
