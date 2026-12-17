@@ -739,55 +739,183 @@ test('agent turn caps meet CrewFlashMob v0.8.8 floors and skills/agents/rules co
   }
 });
 
-test('primary skill and AGENTS.md include <= 480 B standalone Micro-Spark hook beside SlopTimize and Graph Nav', () => {
-  const MAX_MICROSPARK_HOOK_BYTES = 480;
-  const requiredTokens = [
+function readMicroSparkHook(rel) {
+  const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const start = content.indexOf('## Graph Navigation');
+  assert.notStrictEqual(start, -1, `${rel} missing "## Graph Navigation" heading`);
+  const rest = content.slice(start);
+  const nextHeading = rest.indexOf('\n## ', 1);
+  const section = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trimEnd();
+  const lines = section.split(/\r?\n/);
+
+  assert.ok(lines.length <= 4, `${rel} Graph Navigation & SlopTimize section must be <= 4 lines (got ${lines.length})`);
+
+  const slopIdx = lines.findIndex((line) => line.startsWith('- **SlopTimize:**'));
+  const graphIdx = lines.findIndex((line) => line.startsWith('- **Graph Nav:**'));
+  const sparkIdx = lines.findIndex((line) => line.startsWith('- **Micro-Spark:**'));
+
+  assert.ok(slopIdx >= 0, `${rel} missing - **SlopTimize:** bullet`);
+  assert.ok(graphIdx >= 0, `${rel} missing - **Graph Nav:** bullet`);
+  assert.strictEqual(
+    sparkIdx,
+    graphIdx + 1,
+    `${rel} - **Micro-Spark:** must appear immediately after - **Graph Nav:**`
+  );
+
+  return { content, section, lines, microSparkLine: lines[sparkIdx] };
+}
+
+test('Micro-Spark (a): enforces env/config gates and zero-bloat skip conditions in SKILL.md and AGENTS.md', () => {
+  const requiredGateTokens = [
+    'Gate ',
     'CREW_MICROSPARK!=off/0/false',
     'CREW_MICROSPARK_STANDALONE!=0/false',
     '$CREW_CONFIG_DIR/microspark.json',
-    '0t skip',
-    'crew-flashmob microspark',
-    '--persona propellerhead',
-    'W1/W2',
+    '0t skip if off/trivial/1-line/no CLI',
+  ];
+
+  for (const rel of ['skills/propellerhead/SKILL.md', 'AGENTS.md']) {
+    const { microSparkLine } = readMicroSparkHook(rel);
+    for (const token of requiredGateTokens) {
+      assert.ok(microSparkLine.includes(token), `${rel} Micro-Spark bullet missing gate/skip token: ${token}`);
+    }
+  }
+
+  for (const nonCodeRel of ['skills/propellerhead-gain/SKILL.md', 'skills/propellerhead-memory/SKILL.md']) {
+    const content = fs.readFileSync(path.join(ROOT, nonCodeRel), 'utf8');
+    assert.strictEqual(
+      content.includes('Micro-Spark'),
+      false,
+      `${nonCodeRel} must not include Micro-Spark hook`
+    );
+    assert.strictEqual(
+      content.includes('SPARK_HYPOTHESIS'),
+      false,
+      `${nonCodeRel} must not include SPARK_HYPOTHESIS wire format`
+    );
+  }
+});
+
+test('Micro-Spark (b): declares PropellerHead standalone WHEN triggers in SKILL.md and AGENTS.md', () => {
+  const requiredWhenClause =
+    'When(W1/W2): architecture design,cross-subsystem audit,state-machine edge cases,refactor.';
+  const requiredTriggers = [
     'architecture design',
     'cross-subsystem audit',
     'state-machine edge cases',
     'refactor',
-    '0-tool check',
-    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=.. | hypothesis=.. | check=..',
-    'persona-contract|toggle',
   ];
 
   for (const rel of ['skills/propellerhead/SKILL.md', 'AGENTS.md']) {
-    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-    const start = content.indexOf('## Graph Navigation');
-    assert.notStrictEqual(start, -1, `${rel} missing "## Graph Navigation" heading`);
-    const rest = content.slice(start);
-    const nextHeading = rest.indexOf('\n## ', 1);
-    const section = (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trimEnd();
-    const lines = section.split(/\r?\n/);
-
-    const slopIdx = lines.findIndex((line) => line.startsWith('- **SlopTimize:**'));
-    const graphIdx = lines.findIndex((line) => line.startsWith('- **Graph Nav:**'));
-    const sparkIdx = lines.findIndex((line) => line.startsWith('- **Micro-Spark:**'));
-
-    assert.ok(slopIdx >= 0, `${rel} missing - **SlopTimize:** bullet`);
-    assert.ok(graphIdx >= 0, `${rel} missing - **Graph Nav:** bullet`);
-    assert.strictEqual(
-      sparkIdx,
-      graphIdx + 1,
-      `${rel} - **Micro-Spark:** must appear immediately after - **Graph Nav:**`
-    );
-
-    const microSparkLine = lines[sparkIdx];
-    const byteLen = Buffer.byteLength(microSparkLine, 'utf8');
+    const { microSparkLine } = readMicroSparkHook(rel);
     assert.ok(
-      byteLen > 0 && byteLen <= MAX_MICROSPARK_HOOK_BYTES,
-      `${rel} Micro-Spark bullet is ${byteLen} UTF-8 bytes (max ${MAX_MICROSPARK_HOOK_BYTES})`
+      microSparkLine.includes(requiredWhenClause),
+      `${rel} Micro-Spark bullet missing WHEN clause: ${requiredWhenClause}`
     );
-
-    for (const token of requiredTokens) {
-      assert.ok(microSparkLine.includes(token), `${rel} Micro-Spark bullet missing token: ${token}`);
+    for (const trigger of requiredTriggers) {
+      assert.ok(microSparkLine.includes(trigger), `${rel} Micro-Spark bullet missing trigger: ${trigger}`);
     }
   }
+});
+
+test('Micro-Spark (c): enforces SPARK_HYPOTHESIS wire format, 0-tool procedure, and toggle command (HOW to use)', () => {
+  const requiredHowTokens = [
+    'crew-flashmob microspark persona-contract|toggle --persona propellerhead',
+    'How: 0-tool check(min loop;invert A#?)->1-3',
+    'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=.. | hypothesis=.. | check=..',
+    'on gap/fix',
+  ];
+
+  for (const rel of ['skills/propellerhead/SKILL.md', 'AGENTS.md']) {
+    const { microSparkLine } = readMicroSparkHook(rel);
+    for (const token of requiredHowTokens) {
+      assert.ok(microSparkLine.includes(token), `${rel} Micro-Spark bullet missing HOW/wire token: ${token}`);
+    }
+  }
+});
+
+test('Micro-Spark (d): scopes eligibility strictly to Wave 1 & Wave 2 (W1/W2)', () => {
+  for (const rel of ['skills/propellerhead/SKILL.md', 'AGENTS.md']) {
+    const { microSparkLine } = readMicroSparkHook(rel);
+    assert.match(microSparkLine, /When\(W1\/W2\):/, `${rel} Micro-Spark bullet must scope eligibility to W1/W2`);
+    assert.strictEqual(
+      /\bW[3-9]\b/.test(microSparkLine),
+      false,
+      `${rel} Micro-Spark bullet must not declare Wave 3+ triggers`
+    );
+  }
+});
+
+test('Micro-Spark (e): enforces <= 480 B hook ceiling, SKILL.md byte/line budgets, disable-model-invocation: true, description <= 140 B, and INV-02 parity', () => {
+  const MAX_MICROSPARK_HOOK_BYTES = 480;
+
+  for (const rel of ['skills/propellerhead/SKILL.md', 'AGENTS.md']) {
+    const { content, lines, microSparkLine } = readMicroSparkHook(rel);
+    const hookBytes = Buffer.byteLength(microSparkLine, 'utf8');
+    assert.ok(
+      hookBytes > 0 && hookBytes <= MAX_MICROSPARK_HOOK_BYTES,
+      `${rel} Micro-Spark bullet is ${hookBytes} UTF-8 bytes (max ${MAX_MICROSPARK_HOOK_BYTES})`
+    );
+    const fileBytes = Buffer.byteLength(content, 'utf8');
+    assert.ok(
+      fileBytes <= MAX_CONTEXT_FILE_BYTES,
+      `${rel} is ${fileBytes} UTF-8 bytes (max ${MAX_CONTEXT_FILE_BYTES})`
+    );
+    assert.ok(lines.length <= 4, `${rel} Graph Navigation & SlopTimize section must be <= 4 lines`);
+  }
+
+  const skillPath = path.join(ROOT, 'skills', 'propellerhead', 'SKILL.md');
+  const skillRaw = fs.readFileSync(skillPath, 'utf8');
+  const fmMatch = skillRaw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  assert.ok(fmMatch, 'skills/propellerhead/SKILL.md missing YAML frontmatter');
+
+  assert.match(
+    fmMatch[1],
+    /^disable-model-invocation:\s*true\s*$/m,
+    'skills/propellerhead/SKILL.md must set disable-model-invocation: true'
+  );
+
+  const fmLines = fmMatch[1].split(/\r?\n/);
+  const descIdx = fmLines.findIndex((line) => /^description:[ \t]*/.test(line));
+  assert.ok(descIdx >= 0, 'skills/propellerhead/SKILL.md missing description in frontmatter');
+  const rawDescValue = fmLines[descIdx].replace(/^description:[ \t]*/, '').trim();
+  assert.ok(rawDescValue.length > 0, 'skills/propellerhead/SKILL.md description must not be empty');
+  assert.strictEqual(
+    /^[>|][+-]?$/.test(rawDescValue),
+    false,
+    `skills/propellerhead/SKILL.md description must be single-line, not "${rawDescValue}"`
+  );
+  const nextLine = descIdx + 1 < fmLines.length ? fmLines[descIdx + 1] : '';
+  assert.strictEqual(
+    /^[ \t]+\S/.test(nextLine),
+    false,
+    'skills/propellerhead/SKILL.md description must not wrap onto indented continuation lines'
+  );
+  const descBytes = Buffer.byteLength(stripMatchingQuotes(rawDescValue), 'utf8');
+  assert.ok(
+    descBytes > 0 && descBytes <= MAX_SKILL_DESC_BYTES,
+    `skills/propellerhead/SKILL.md description is ${descBytes} UTF-8 bytes (max ${MAX_SKILL_DESC_BYTES})`
+  );
+
+  const openAiYaml = fs.readFileSync(
+    path.join(ROOT, 'skills', 'propellerhead', 'agents', 'openai.yaml'),
+    'utf8'
+  );
+  assert.match(
+    openAiYaml,
+    /^\s*allow_implicit_invocation:\s*false\s*$/m,
+    'skills/propellerhead/agents/openai.yaml must set allow_implicit_invocation: false'
+  );
+
+  const agentsRaw = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
+  const skillBody = skillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '');
+  assert.ok(
+    skillBody.trimEnd().split(/\r?\n/).length <= 110,
+    'skills/propellerhead/SKILL.md body must be <= 110 lines'
+  );
+  assert.strictEqual(
+    skillBody.trim(),
+    agentsRaw.trim(),
+    'AGENTS.md and skills/propellerhead/SKILL.md body must remain byte-for-byte identical (INV-02)'
+  );
 });
