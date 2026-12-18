@@ -14,6 +14,7 @@ const INSTALL_TOOLS_PATH = path.join(ROOT, 'scripts', 'install-tools.js');
 
 const {
   SCHEMA_VERSION,
+  MIN_CREW_GRAPH_VERSION,
   MAX_JSON_BYTES,
   TOOL_CATALOG,
   TOOL_INSTALL_RECIPES,
@@ -1023,4 +1024,140 @@ test('Anti-leak regression: tracked repository files contain zero private legacy
     [],
     `Found forbidden legacy private graph-tool install references in tracked files: ${leaks.join(', ')}`
   );
+});
+
+test('offline crew-graph version check (MIN_CREW_GRAPH_VERSION=0.4.0), --upgrade, and --enclave hard-block', (t) => {
+  const {
+    parseCrewGraphVersion,
+    compareSemver,
+    isEnclaveBlocked,
+  } = require('../lib/graph-owner');
+
+  assert.strictEqual(MIN_CREW_GRAPH_VERSION, '0.4.0');
+  assert.strictEqual(parseCrewGraphVersion('crew-graph 0.3.1\n'), '0.3.1');
+  assert.strictEqual(parseCrewGraphVersion('crew-graph v0.4.0 (abc123)\n'), '0.4.0');
+  assert.strictEqual(compareSemver('0.3.1', '0.4.0'), -1);
+  assert.strictEqual(compareSemver('0.4.0', '0.4.0'), 0);
+  assert.strictEqual(compareSemver('0.5.0', '0.4.0'), 1);
+  assert.strictEqual(isEnclaveBlocked({ CREW_ENCLAVE: '1' }, false), true);
+  assert.strictEqual(isEnclaveBlocked({}, true), true);
+  assert.strictEqual(isEnclaveBlocked({}, false), false);
+  assert.strictEqual(parseCliArgs(['--upgrade']).upgrade, true);
+
+  const tmp = makeTmpDir(t, 'ph-cg-ver-');
+  const binDir = path.join(tmp, 'bin');
+  const crewDir = path.join(tmp, 'crew-cfg');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(crewDir, { recursive: true });
+
+  const stubName = process.platform === 'win32' ? 'crew-graph.cmd' : 'crew-graph';
+  const stubPath = path.join(binDir, stubName);
+  fs.writeFileSync(
+    stubPath,
+    process.platform === 'win32' ? '@echo off\r\necho crew-graph 0.3.1\r\n' : '#!/bin/sh\necho "crew-graph 0.3.1"\n',
+    { mode: 0o755 }
+  );
+  if (process.platform !== 'win32') fs.chmodSync(stubPath, 0o755);
+
+  const baseEnv = {
+    HOME: tmp,
+    USERPROFILE: tmp,
+    CREW_CONFIG_DIR: crewDir,
+    PATH: binDir,
+  };
+
+  // 1. Outdated solo crew-graph (0.3.1 < 0.4.0) reports outdated + --upgrade hint
+  const outdatedPlan = buildInstallPlan({
+    platform: 'linux',
+    tools: ['crew-graph'],
+    managers: {},
+    includeDefaultDirs: false,
+    env: baseEnv,
+  });
+  const outdatedItem = outdatedPlan.items[0];
+  assert.strictEqual(outdatedItem.installedVersion, '0.3.1');
+  assert.strictEqual(outdatedItem.minVersion, '0.4.0');
+  assert.strictEqual(outdatedItem.outdated, true);
+  assert.strictEqual(outdatedPlan.outdatedCount, 1);
+  assert.match(outdatedItem.upgradeHint, /--upgrade/);
+
+  // 2. Owned by crew-flashmob surfaces `crew-flashmob graph upgrade` hint
+  fs.writeFileSync(
+    path.join(crewDir, 'graph-owner.json'),
+    JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob' }) + '\n',
+    'utf8'
+  );
+  const ownedOutdatedPlan = buildInstallPlan({
+    platform: 'linux',
+    categories: ['graph'],
+    managers: {},
+    includeDefaultDirs: false,
+    env: baseEnv,
+  });
+  const ownedItem = ownedOutdatedPlan.items.find((i) => i.id === 'crew-graph');
+  assert.strictEqual(ownedItem.action, 'managed-by-crew-flashmob');
+  assert.strictEqual(ownedItem.installedVersion, '0.3.1');
+  assert.strictEqual(ownedItem.outdated, true);
+  assert.strictEqual(ownedItem.upgradeHint, 'crew-flashmob graph upgrade');
+  assert.match(ownedItem.note, /crew-flashmob graph upgrade/);
+  fs.unlinkSync(path.join(crewDir, 'graph-owner.json'));
+
+  // 3. Current crew-graph (0.4.0) reports outdated: false and upgradeHint: null
+  fs.writeFileSync(
+    stubPath,
+    process.platform === 'win32' ? '@echo off\r\necho crew-graph 0.4.0\r\n' : '#!/bin/sh\necho "crew-graph 0.4.0"\n',
+    { mode: 0o755 }
+  );
+  if (process.platform !== 'win32') fs.chmodSync(stubPath, 0o755);
+  const freshPlan = buildInstallPlan({
+    platform: 'linux',
+    tools: ['crew-graph'],
+    managers: {},
+    includeDefaultDirs: false,
+    env: baseEnv,
+  });
+  assert.strictEqual(freshPlan.items[0].installedVersion, '0.4.0');
+  assert.strictEqual(freshPlan.items[0].outdated, false);
+  assert.strictEqual(freshPlan.items[0].upgradeHint, null);
+
+  // 4. --upgrade plans upgrade (would-upgrade on dry-run) and adds --force for cargo fallback
+  const upgradePlan = buildInstallPlan({
+    platform: 'linux',
+    arch: 'x64',
+    tools: ['crew-graph'],
+    upgrade: true,
+    managers: { cargo: '/usr/bin/cargo' },
+    includeDefaultDirs: false,
+    env: baseEnv,
+    tag: 'bad tag!',
+  });
+  assert.strictEqual(upgradePlan.toUpgrade, 1);
+  assert.strictEqual(upgradePlan.items[0].action, 'upgrade');
+  assert.ok(upgradePlan.items[0].args.includes('--force'), 'cargo upgrade must pass --force');
+  const dryUpgrade = executeInstallPlan(upgradePlan, { dryRun: true, env: baseEnv });
+  assert.strictEqual(dryUpgrade.results[0].status, 'would-upgrade');
+  assert.strictEqual(dryUpgrade.summary.wouldUpgrade, 1);
+
+  // 5. --enclave and CREW_ENCLAVE=1 hard-block --upgrade
+  for (const encCase of [{ enclave: true, env: baseEnv }, { enclave: false, env: { ...baseEnv, CREW_ENCLAVE: '1' } }]) {
+    const blockedPlan = buildInstallPlan({
+      platform: 'linux',
+      tools: ['crew-graph'],
+      upgrade: true,
+      enclave: encCase.enclave,
+      managers: {},
+      includeDefaultDirs: false,
+      env: encCase.env,
+    });
+    assert.strictEqual(blockedPlan.enclave, true);
+    assert.strictEqual(blockedPlan.items[0].action, 'blocked-enclave');
+    const blockedReport = executeInstallPlan(blockedPlan, {
+      dryRun: false,
+      enclave: encCase.enclave,
+      env: encCase.env,
+    });
+    assert.strictEqual(blockedReport.results[0].status, 'failed');
+    assert.strictEqual(blockedReport.results[0].ok, false);
+    assert.match(blockedReport.results[0].error, /--enclave/i);
+  }
 });

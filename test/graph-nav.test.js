@@ -69,13 +69,16 @@ test('standalone instructions enforce <=4-line validate-environment-first lazy-l
   }
 
   const requiredGraphTokens = [
-    'command -v st crew-graph',
-    'test -f .crew/graph.json',
-    'st graph stats',
+    'CREW_GRAPH_NAVIGATION_MODE=disabled',
+    'command -v crew-graph',
+    '.crew/graph.json',
+    'crew-flashmob graph build',
+    'crew-graph build --json --owner propellerhead --respect-owner',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
     '$CREW_CONFIG_DIR/registry.json',
+    'GRAPH-ABSENT: reason=<...>',
   ];
 
   for (const rel of [
@@ -86,10 +89,16 @@ test('standalone instructions enforce <=4-line validate-environment-first lazy-l
   ]) {
     const content = readText(rel);
     for (const token of requiredGraphTokens) {
-      assert.ok(content.includes(token), `${rel} missing required lazy-load token: ${token}`);
+      assert.ok(content.includes(token), `${rel} missing required graph-bootstrap token: ${token}`);
     }
-    assert.match(content, /skip.*unconfigured/i, `${rel} must explicitly skip unconfigured repos`);
-    assert.match(content, /skip cleanly/i, `${rel} must explicitly state skip cleanly`);
+    assert.ok(
+      !content.includes('test -f .crew/graph.json'),
+      `${rel} must not gate crew-graph bootstrap behind test -f .crew/graph.json`
+    );
+    assert.ok(
+      !/skip.*unconfigured/i.test(content),
+      `${rel} must not misclassify missing .crew/graph.json as unconfigured`
+    );
   }
 
   const forbiddenLegacyTool = ['rusty', 'graphify'].join('');
