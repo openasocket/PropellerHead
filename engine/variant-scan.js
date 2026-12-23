@@ -26,9 +26,14 @@ const {
   MAX_OUTPUT_BYTES,
   DEFAULT_MAX_READ_BYTES,
   neutralizeControlTags,
+  censorValue,
+  encodeToon,
   readJsonSafe,
   writeOverflowArtifact,
   compactPayload,
+  compactToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormat,
   runSafeCli,
 } = require('./compact');
 const {
@@ -1443,6 +1448,11 @@ function deriveCausalChainVariants(findings) {
 }
 
 function scanVariants(options = {}) {
+  const outputFormat = resolveOutputFormat({
+    format: options.format,
+    toon: Boolean(options.toon),
+    explicitJson: Boolean(options.explicitJson),
+  });
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
   let rootStat;
   try {
@@ -1723,6 +1733,53 @@ function scanVariants(options = {}) {
     };
   };
 
+  if (outputFormat === 'toon') {
+    const fitsToonMaxBytes = (count) => {
+      const slice = count === candidateVariants.length ? candidateVariants : candidateVariants.slice(0, count);
+      const censored = censorValue(makeCandidate(slice));
+      return Buffer.byteLength(`${encodeToon(censored)}\n`, 'utf8') <= maxBytes;
+    };
+    if (candidateVariants.length > 0 && !fitsToonMaxBytes(candidateVariants.length)) {
+      let lo = 0;
+      let hi = candidateVariants.length - 1;
+      let best = 0;
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (fitsToonMaxBytes(mid)) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      candidateVariants.length = best;
+    }
+
+    const finalCandidate = makeCandidate(candidateVariants);
+    const toonRes = compactToonPayload(finalCandidate, {
+      maxBytes,
+      rootDir: resolvedRoot,
+      fullReportPath,
+      trailingNewline: true,
+    });
+    const isTruncated = Boolean(finalCandidate.truncated || toonRes.truncated);
+    const reportedOmitted = isTruncated
+      ? Math.max(0, totalMatches - candidateVariants.length)
+      : 0;
+
+    return {
+      rawReport,
+      format: 'toon',
+      compact: finalCandidate,
+      toon: toonRes.toon,
+      output: toonRes.toon,
+      bytes: Buffer.byteLength(`${toonRes.toon}\n`, 'utf8'),
+      truncated: isTruncated,
+      omitted: reportedOmitted,
+      fullReportPath: toonRes.fullReportPath,
+    };
+  }
+
   const fitsMaxBytes = (count) => {
     const slice = count === candidateVariants.length ? candidateVariants : candidateVariants.slice(0, count);
     return Buffer.byteLength(`${JSON.stringify(makeCandidate(slice))}\n`, 'utf8') <= maxBytes;
@@ -1756,8 +1813,10 @@ function scanVariants(options = {}) {
 
   return {
     rawReport,
+    format: 'json',
     compact: compacted.data,
     json: finalJson,
+    output: finalJson,
     bytes: Buffer.byteLength(`${finalJson}\n`, 'utf8'),
     truncated: Boolean(compacted.data.truncated),
     omitted: compacted.data.truncated ? reportedOmitted : 0,
@@ -1781,9 +1840,13 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     enclave: false,
     failOnFindings: false,
     outPath: null,
+    format: 'json',
+    explicitJson: false,
+    toon: false,
     json: true,
     help: false,
   };
+  let rawFormat = undefined;
 
   const takeValue = (args, idx, inlineVal, flag) => {
     if (inlineVal !== null) return { val: inlineVal, nextIndex: idx };
@@ -1848,7 +1911,18 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     }
     if (flag === '--json') {
       if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
-      opts.json = true;
+      opts.explicitJson = true;
+      continue;
+    }
+    if (flag === '--toon') {
+      if (inlineVal !== null) throw makeVariantError('VARIANT_INVALID_CLI', `Boolean flag ${flag} does not accept a value`);
+      opts.toon = true;
+      continue;
+    }
+    if (flag === '--format') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      rawFormat = parseOutputFormatFlag(res.val);
+      i = res.nextIndex;
       continue;
     }
     if (flag === '--pattern') {
@@ -1914,6 +1988,13 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     throw makeVariantError('VARIANT_INVALID_CLI', `Unknown CLI flag: ${raw}`);
   }
 
+  opts.format = resolveOutputFormat({
+    format: rawFormat,
+    toon: opts.toon,
+    explicitJson: opts.explicitJson,
+  });
+  opts.json = opts.format === 'json';
+
   return opts;
 }
 
@@ -1923,7 +2004,7 @@ function getHelpPayload() {
     schema: SCHEMA_VERSION,
     toolId: TOOL_ID,
     usage:
-      'node engine/variant-scan.js [paths...] [--pattern <ast-pattern> | --regex <expr>] [--symptom-traps] [--root <dir>] [--flows] [--target <modOrFile>] [--lang <lang>] [--limit <k>] [--ignore-case] [--no-cli] [--enclave] [--fail-on-findings] [--out <path>] [--json]',
+      'node engine/variant-scan.js [paths...] [--pattern <ast-pattern> | --regex <expr>] [--symptom-traps] [--root <dir>] [--flows] [--target <modOrFile>] [--lang <lang>] [--limit <k>] [--ignore-case] [--no-cli] [--enclave] [--fail-on-findings] [--out <path>] [--format <json|toon>|--toon|--json]',
     defaults: {
       limit: DEFAULT_LIMIT,
       maxLimit: MAX_LIMIT,
@@ -1938,12 +2019,17 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
   try {
     const opts = parseCliArgs(argv);
     if (opts.help) {
-      const help = compactPayload(getHelpPayload(), { trailingNewline: true });
-      io.stdout.write(`${help.json}\n`);
+      if (opts.format === 'toon') {
+        const help = compactToonPayload(getHelpPayload(), { trailingNewline: true });
+        io.stdout.write(`${help.toon}\n`);
+      } else {
+        const help = compactPayload(getHelpPayload(), { trailingNewline: true });
+        io.stdout.write(`${help.json}\n`);
+      }
       return 0;
     }
     const result = scanVariants(opts);
-    io.stdout.write(`${result.json}\n`);
+    io.stdout.write(`${result.format === 'toon' ? result.toon : result.json}\n`);
     if (opts.failOnFindings && result.rawReport.summary.totalMatches > 0) {
       return 1;
     }

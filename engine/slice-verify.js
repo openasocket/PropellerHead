@@ -16,6 +16,9 @@ const {
   readJsonSafe,
   writeOverflowArtifact,
   compactPayload,
+  compactToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormat,
   runSafeCli,
 } = require('./compact');
 const {
@@ -1356,6 +1359,11 @@ function buildFlashmobPlan(slices, dag, options = {}) {
 }
 
 function verifySlices(options = {}) {
+  const outputFormat = resolveOutputFormat({
+    format: options.format,
+    toon: Boolean(options.toon),
+    explicitJson: Boolean(options.explicitJson),
+  });
   const resolvedRoot = path.resolve(options.rootDir || process.cwd());
   const rootStat = assertNotSymlinkIfExists(resolvedRoot, 'root directory');
   if (!rootStat || !rootStat.isDirectory()) {
@@ -1600,6 +1608,47 @@ function verifySlices(options = {}) {
   });
 
   const maxCompactBytes = options.maxBytes !== undefined ? options.maxBytes : MAX_OUTPUT_BYTES;
+  if (outputFormat === 'toon') {
+    let finalCandidate = buildCompactCandidate(flashmobPlan, flashmobBlockedReason);
+    let toonRes = compactToonPayload(finalCandidate, {
+      maxBytes: maxCompactBytes,
+      rootDir: resolvedRoot,
+      fullReportPath: overflowResult ? overflowResult.relativePath : null,
+      atomicKeys: ['flashmobPlan'],
+      trailingNewline: true,
+    });
+
+    if (
+      options.emitFlashmob === true &&
+      flashmobPlan !== null &&
+      toonRes.truncated &&
+      (!toonRes.toon.includes('flashmobPlan:') ||
+        !toonRes.toon.includes(`slices[${flashmobPlan.slices.length}]`))
+    ) {
+      finalCandidate = buildCompactCandidate(
+        null,
+        'FlashMob plan omitted from 8 KiB compact view; read fullReportPath'
+      );
+      toonRes = compactToonPayload(finalCandidate, {
+        maxBytes: maxCompactBytes,
+        rootDir: resolvedRoot,
+        fullReportPath: overflowResult ? overflowResult.relativePath : null,
+        trailingNewline: true,
+      });
+    }
+
+    return {
+      rawReport,
+      format: 'toon',
+      compact: finalCandidate,
+      toon: toonRes.toon,
+      output: toonRes.toon,
+      bytes: toonRes.bytes,
+      truncated: toonRes.truncated,
+      fullReportPath: overflowResult ? overflowResult.relativePath : toonRes.fullReportPath,
+    };
+  }
+
   let compacted = compactPayload(buildCompactCandidate(flashmobPlan, flashmobBlockedReason), {
     maxBytes: maxCompactBytes,
     rootDir: resolvedRoot,
@@ -1625,8 +1674,10 @@ function verifySlices(options = {}) {
 
   return {
     rawReport,
+    format: 'json',
     compact: compacted.data,
     json: compacted.json,
+    output: compacted.json,
     bytes: compacted.bytes,
     truncated: compacted.truncated,
     fullReportPath: overflowResult ? overflowResult.relativePath : compacted.fullReportPath,
@@ -1653,6 +1704,9 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     emitFlashmob: false,
     enclave: false,
     outPath: null,
+    format: 'json',
+    explicitJson: false,
+    toon: false,
     json: true,
     gitCoupling: true,
     window: DEFAULT_GIT_WINDOW,
@@ -1663,6 +1717,7 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     strict: false,
     help: false,
   };
+  let rawFormat = undefined;
 
   const takeValue = (args, i, inlineVal, flag) => {
     if (inlineVal !== null) return { val: inlineVal, nextIndex: i };
@@ -1691,7 +1746,23 @@ function parseCliArgs(argv = process.argv.slice(2)) {
       continue;
     }
     if (flag === '--json') {
-      opts.json = true;
+      if (inlineVal !== null) {
+        throw new Error(`Unexpected value for ${flag}`);
+      }
+      opts.explicitJson = true;
+      continue;
+    }
+    if (flag === '--toon') {
+      if (inlineVal !== null) {
+        throw new Error(`Unexpected value for ${flag}`);
+      }
+      opts.toon = true;
+      continue;
+    }
+    if (flag === '--format') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      rawFormat = parseOutputFormatFlag(res.val);
+      i = res.nextIndex;
       continue;
     }
     if (flag === '--no-git-coupling') {
@@ -1777,6 +1848,13 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     throw new Error(`Unknown CLI flag: ${raw}`);
   }
 
+  opts.format = resolveOutputFormat({
+    format: rawFormat,
+    toon: opts.toon,
+    explicitJson: opts.explicitJson,
+  });
+  opts.json = opts.format === 'json';
+
   return opts;
 }
 
@@ -1784,7 +1862,7 @@ function getHelpPayload() {
   return {
     ok: true,
     schema: SCHEMA_VERSION,
-    usage: 'node engine/slice-verify.js [--root <dir>] [--slices <path>] [--emit-flashmob] [--enclave] [--out <path>] [--json] [--strict]',
+    usage: 'node engine/slice-verify.js [--root <dir>] [--slices <path>] [--emit-flashmob] [--enclave] [--out <path>] [--format <json|toon>|--toon|--json] [--strict]',
     defaults: {
       slices: DEFAULT_SLICES_REL,
       rainmaker: DEFAULT_RAINMAKER_REL,
@@ -1801,12 +1879,17 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
   try {
     const opts = parseCliArgs(argv);
     if (opts.help) {
-      const help = compactPayload(getHelpPayload(), { trailingNewline: true });
-      io.stdout.write(`${help.json}\n`);
+      if (opts.format === 'toon') {
+        const help = compactToonPayload(getHelpPayload(), { trailingNewline: true });
+        io.stdout.write(`${help.toon}\n`);
+      } else {
+        const help = compactPayload(getHelpPayload(), { trailingNewline: true });
+        io.stdout.write(`${help.json}\n`);
+      }
       return 0;
     }
     const result = verifySlices(opts);
-    io.stdout.write(`${result.json}\n`);
+    io.stdout.write(`${result.format === 'toon' ? result.toon : result.json}\n`);
     if (opts.strict && !(result.rawReport && result.rawReport.summary && result.rawReport.summary.passed)) {
       return 1;
     }

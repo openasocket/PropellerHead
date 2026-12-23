@@ -21,6 +21,14 @@ const {
   stripInvisibleChars,
 } = require('../hooks/decomp');
 const { findExecutableOnPath } = require('../hooks/tooling');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  ToonFormatError,
+  encodeToon,
+  capToonPayload,
+  estimateToonSavings,
+  parseOutputFormatFlag,
+} = require('./toon-format');
 
 const MAX_OUTPUT_BYTES = 8192;
 const DEFAULT_MAX_READ_BYTES = 2 * 1024 * 1024;
@@ -679,6 +687,141 @@ function emitCompactJson(payload, options = {}) {
   };
 }
 
+function resolveOutputFormat({ format, toon = false, explicitJson = false, defaultFormat = 'json' } = {}) {
+  const baseFormat = parseOutputFormatFlag(undefined, defaultFormat);
+  const hasExplicitFormat = format !== undefined && format !== null;
+  const parsedFormat = hasExplicitFormat ? parseOutputFormatFlag(format, baseFormat) : null;
+  if (explicitJson && toon) {
+    throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', 'Cannot combine --json with --toon');
+  }
+  if (explicitJson && parsedFormat === 'toon') {
+    throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', 'Cannot combine --json with --format toon');
+  }
+  if (toon && parsedFormat === 'json') {
+    throw new ToonFormatError('CONFLICTING_OUTPUT_FORMAT', 'Cannot combine --toon with --format json');
+  }
+  if (parsedFormat !== null) return parsedFormat;
+  if (toon) return 'toon';
+  if (explicitJson) return 'json';
+  return baseFormat;
+}
+
+function compactToonPayload(payload, options = {}) {
+  let maxBytes = MAX_OUTPUT_BYTES;
+  if (options.maxBytes !== undefined) {
+    if (
+      typeof options.maxBytes !== 'number' ||
+      !Number.isFinite(options.maxBytes) ||
+      !Number.isInteger(options.maxBytes) ||
+      options.maxBytes < 64
+    ) {
+      throw new Error(`Invalid maxBytes option: ${options.maxBytes}`);
+    }
+    maxBytes = options.maxBytes;
+  }
+
+  const budget = options.trailingNewline === true ? maxBytes - 1 : maxBytes;
+  const atomicKeys = options.atomicKeys instanceof Set
+    ? options.atomicKeys
+    : (Array.isArray(options.atomicKeys) ? new Set(options.atomicKeys.map(String)) : new Set());
+  const rootDir = options.rootDir || process.cwd();
+
+  const working = cloneAndNormalize(payload, {
+    censor: options.censor !== false,
+  });
+
+  const state = {
+    omitted: 0,
+    truncated: false,
+    fullReportPath: options.fullReportPath !== undefined ? options.fullReportPath : null,
+    overflowWritten: false,
+  };
+
+  const ensureOverflowWritten = () => {
+    if (!options.outPath || state.overflowWritten) return;
+    const written = writeOverflowArtifact(options.outPath, payload, rootDir, options);
+    state.fullReportPath = written.relativePath;
+    state.overflowWritten = true;
+  };
+
+  if (options.alwaysWriteOverflow === true && options.outPath) {
+    ensureOverflowWritten();
+  }
+
+  const rawTop = options.top !== undefined ? options.top : options.topK;
+  if (rawTop !== undefined && rawTop !== null) {
+    if (
+      typeof rawTop !== 'number' ||
+      !Number.isFinite(rawTop) ||
+      !Number.isInteger(rawTop) ||
+      rawTop < 0
+    ) {
+      throw new Error(`Invalid top/topK option: ${rawTop}`);
+    }
+    if (isPlainObject(working) && atomicKeys.size > 0) {
+      for (const k of Object.keys(working)) {
+        if (!atomicKeys.has(k)) capArraysToTop(working[k], rawTop, state);
+      }
+    } else {
+      capArraysToTop(working, rawTop, state);
+    }
+    if (state.truncated) {
+      ensureOverflowWritten();
+      if (isPlainObject(working)) {
+        working.truncated = true;
+        working.omittedRows = state.omitted;
+      }
+    }
+  }
+
+  if (isPlainObject(working) && state.fullReportPath && !Object.hasOwn(working, 'fullReportPath')) {
+    working.fullReportPath = state.fullReportPath;
+  }
+
+  const toonOptions = options.toonOptions;
+  let toon = encodeToon(working, toonOptions);
+  let truncated = state.truncated;
+  if (Buffer.byteLength(toon, 'utf8') > budget) {
+    if (options.outPath && !state.overflowWritten) {
+      ensureOverflowWritten();
+      if (isPlainObject(working) && state.fullReportPath) {
+        working.fullReportPath = state.fullReportPath;
+      }
+    }
+    toon = capToonPayload(working, budget, toonOptions);
+    truncated = true;
+  }
+
+  return {
+    toon,
+    bytes: Buffer.byteLength(toon, 'utf8'),
+    truncated,
+    fullReportPath: state.fullReportPath,
+  };
+}
+
+function emitCompactOutput(payload, options = {}) {
+  const format = resolveOutputFormat({
+    format: options.format,
+    toon: Boolean(options.toon),
+    explicitJson: Boolean(options.explicitJson),
+    defaultFormat: options.defaultFormat || 'json',
+  });
+  if (format === 'json') {
+    const res = emitCompactJson(payload, options);
+    return { format: 'json', ...res };
+  }
+  const res = compactToonPayload(payload, { ...options, trailingNewline: true });
+  const output = `${res.toon}\n`;
+  const stream = options.stream || process.stdout;
+  stream.write(output);
+  return {
+    format: 'toon',
+    ...res,
+    bytes: Buffer.byteLength(output, 'utf8'),
+  };
+}
+
 function scrubChildEnv(env = process.env, extraEnv = null, options = {}) {
   const stripSet = new Set(SCRUBBED_ENV_UPPER);
   if (Array.isArray(options.extraStrip)) {
@@ -877,12 +1020,19 @@ function runSafeCli(bin, args = [], options = {}) {
 
 module.exports = {
   MAX_OUTPUT_BYTES,
+  MAX_TOON_OUTPUT_BYTES,
   DEFAULT_MAX_READ_BYTES,
   DEFAULT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   DEFAULT_MAX_BUFFER_BYTES,
   SCRUBBED_ENV_KEYS,
   REQUIRED_CHROME_FLAGS,
+  ToonFormatError,
+  encodeToon,
+  capToonPayload,
+  estimateToonSavings,
+  parseOutputFormatFlag,
+  resolveOutputFormat,
   neutralizeControlTags,
   censorSensitiveText,
   censorValue,
@@ -890,8 +1040,10 @@ module.exports = {
   readJsonSafe,
   writeOverflowArtifact,
   compactPayload,
+  compactToonPayload,
   formatCompactJson,
   emitCompactJson,
+  emitCompactOutput,
   scrubChildEnv,
   isChromeBinary,
   assertSafeChromeLaunch,

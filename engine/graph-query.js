@@ -17,6 +17,9 @@ const {
   MAX_OUTPUT_BYTES,
   writeOverflowArtifact,
   compactPayload,
+  compactToonPayload,
+  parseOutputFormatFlag,
+  resolveOutputFormat,
   runSafeCli,
 } = require('./compact');
 const {
@@ -167,7 +170,41 @@ function buildDeferredOwnershipPayload(opts) {
   };
 }
 
+function finalizeGraphQueryOutput(candidate, rawReport, outputFormat, compactOpts, meta) {
+  if (outputFormat === 'toon') {
+    const toonRes = compactToonPayload(candidate, compactOpts);
+    return {
+      rawReport,
+      format: 'toon',
+      compact: candidate,
+      toon: toonRes.toon,
+      output: toonRes.toon,
+      bytes: toonRes.bytes,
+      truncated: toonRes.truncated,
+      fullReportPath: compactOpts.fullReportPath || toonRes.fullReportPath,
+      ...meta,
+    };
+  }
+  const compacted = compactPayload(candidate, compactOpts);
+  return {
+    rawReport,
+    format: 'json',
+    compact: compacted.data,
+    json: compacted.json,
+    output: compacted.json,
+    bytes: compacted.bytes,
+    truncated: compacted.truncated,
+    fullReportPath: compactOpts.fullReportPath || compacted.fullReportPath,
+    ...meta,
+  };
+}
+
 function queryGraph(options = {}) {
+  const outputFormat = resolveOutputFormat({
+    format: options.format,
+    toon: Boolean(options.toon),
+    explicitJson: Boolean(options.explicitJson),
+  });
   const command = typeof options.command === 'string' ? options.command.trim() : '';
   if (!VALID_SUBCOMMAND_SET.has(command)) {
     throw new Error(
@@ -230,27 +267,24 @@ function queryGraph(options = {}) {
         prefix: 'graph-query',
       });
     }
-    const compacted = compactPayload(
-      overflowResult ? { ...deferredReport, fullReportPath: overflowResult.relativePath } : deferredReport,
+    const fullPath = overflowResult ? overflowResult.relativePath : null;
+    return finalizeGraphQueryOutput(
+      overflowResult ? { ...deferredReport, fullReportPath: fullPath } : deferredReport,
+      deferredReport,
+      outputFormat,
       {
         maxBytes: maxCompactBytes,
         rootDir: resolvedRoot,
-        fullReportPath: overflowResult ? overflowResult.relativePath : null,
+        fullReportPath: fullPath,
         trailingNewline: true,
+      },
+      {
+        available: true,
+        deferred: true,
+        fallback: false,
+        binary: crewBin,
       }
     );
-    return {
-      rawReport: deferredReport,
-      compact: compacted.data,
-      json: compacted.json,
-      bytes: compacted.bytes,
-      truncated: compacted.truncated,
-      fullReportPath: overflowResult ? overflowResult.relativePath : compacted.fullReportPath,
-      available: true,
-      deferred: true,
-      fallback: false,
-      binary: crewBin,
-    };
   }
 
   if (!crewBin) {
@@ -266,27 +300,24 @@ function queryGraph(options = {}) {
         prefix: 'graph-query',
       });
     }
-    const compacted = compactPayload(
-      overflowResult ? { ...fallbackReport, fullReportPath: overflowResult.relativePath } : fallbackReport,
+    const fullPath = overflowResult ? overflowResult.relativePath : null;
+    return finalizeGraphQueryOutput(
+      overflowResult ? { ...fallbackReport, fullReportPath: fullPath } : fallbackReport,
+      fallbackReport,
+      outputFormat,
       {
         maxBytes: maxCompactBytes,
         rootDir: resolvedRoot,
-        fullReportPath: overflowResult ? overflowResult.relativePath : null,
+        fullReportPath: fullPath,
         trailingNewline: true,
+      },
+      {
+        available: false,
+        deferred: false,
+        fallback: true,
+        binary: null,
       }
     );
-    return {
-      rawReport: fallbackReport,
-      compact: compacted.data,
-      json: compacted.json,
-      bytes: compacted.bytes,
-      truncated: compacted.truncated,
-      fullReportPath: overflowResult ? overflowResult.relativePath : compacted.fullReportPath,
-      available: false,
-      deferred: false,
-      fallback: true,
-      binary: null,
-    };
   }
 
   const cliArgs = [command];
@@ -348,26 +379,24 @@ function queryGraph(options = {}) {
   }
 
   const compactCandidate = fullReportPath ? { ...rawReport, fullReportPath } : rawReport;
-  const compacted = compactPayload(compactCandidate, {
-    maxBytes: maxCompactBytes,
-    top,
-    rootDir: resolvedRoot,
-    fullReportPath,
-    trailingNewline: true,
-  });
-
-  return {
+  return finalizeGraphQueryOutput(
+    compactCandidate,
     rawReport,
-    compact: compacted.data,
-    json: compacted.json,
-    bytes: compacted.bytes,
-    truncated: compacted.truncated,
-    fullReportPath: fullReportPath || compacted.fullReportPath,
-    available: true,
-    deferred: Boolean(parsed.deferred),
-    fallback: false,
-    binary: crewBin,
-  };
+    outputFormat,
+    {
+      maxBytes: maxCompactBytes,
+      top,
+      rootDir: resolvedRoot,
+      fullReportPath,
+      trailingNewline: true,
+    },
+    {
+      available: true,
+      deferred: Boolean(parsed.deferred),
+      fallback: false,
+      binary: crewBin,
+    }
+  );
 }
 
 function parseIntFlag(raw, flagName, min, max) {
@@ -390,10 +419,14 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     depth: undefined,
     outPath: null,
     enclave: false,
+    format: 'json',
+    explicitJson: false,
+    toon: false,
     json: true,
     force: false,
     help: false,
   };
+  let rawFormat = undefined;
 
   const takeValue = (args, i, inlineVal, flag) => {
     if (inlineVal !== null) {
@@ -435,7 +468,18 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     }
     if (flag === '--json') {
       if (inlineVal !== null) throw new Error(`Unexpected value for ${flag}`);
-      opts.json = true;
+      opts.explicitJson = true;
+      continue;
+    }
+    if (flag === '--toon') {
+      if (inlineVal !== null) throw new Error(`Unexpected value for ${flag}`);
+      opts.toon = true;
+      continue;
+    }
+    if (flag === '--format') {
+      const res = takeValue(argv, i, inlineVal, flag);
+      rawFormat = parseOutputFormatFlag(res.val);
+      i = res.nextIndex;
       continue;
     }
     if (flag === '--force') {
@@ -472,6 +516,13 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     }
     positionals.push(raw);
   }
+
+  opts.format = resolveOutputFormat({
+    format: rawFormat,
+    toon: opts.toon,
+    explicitJson: opts.explicitJson,
+  });
+  opts.json = opts.format === 'json';
 
   if (opts.help) {
     return opts;
@@ -517,7 +568,7 @@ function getHelpPayload() {
     ok: true,
     schema: SCHEMA_VERSION,
     usage:
-      'node engine/graph-query.js <build|deps <target>|rdeps <target>|blast-radius <target> [--depth <n>]|cycles|symbol <name>|stats> [--root <dir>] [--top <n>] [--out <path>] [--enclave] [--json]',
+      'node engine/graph-query.js <build|deps <target>|rdeps <target>|blast-radius <target> [--depth <n>]|cycles|symbol <name>|stats> [--root <dir>] [--top <n>] [--out <path>] [--enclave] [--format <json|toon>|--toon|--json]',
     subcommands: VALID_SUBCOMMANDS,
     defaults: {
       graph: DEFAULT_GRAPH_REL,
@@ -533,12 +584,17 @@ function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, std
   try {
     const opts = parseCliArgs(argv);
     if (opts.help) {
-      const help = compactPayload(getHelpPayload(), { trailingNewline: true });
-      io.stdout.write(`${help.json}\n`);
+      if (opts.format === 'toon') {
+        const help = compactToonPayload(getHelpPayload(), { trailingNewline: true });
+        io.stdout.write(`${help.toon}\n`);
+      } else {
+        const help = compactPayload(getHelpPayload(), { trailingNewline: true });
+        io.stdout.write(`${help.json}\n`);
+      }
       return 0;
     }
     const result = queryGraph(opts);
-    io.stdout.write(`${result.json}\n`);
+    io.stdout.write(`${result.format === 'toon' ? result.toon : result.json}\n`);
     return 0;
   } catch (err) {
     const errPayload = compactPayload(
