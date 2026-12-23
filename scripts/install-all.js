@@ -46,6 +46,10 @@ const REPO_SLUG = 'openasocket/PropellerHead';
 const REPO_URL = 'https://github.com/openasocket/PropellerHead';
 const REPO_GIT_URL = 'https://github.com/openasocket/PropellerHead.git';
 const MAX_PRESENCE_LINE_BYTES = 4096;
+const CLAUDE_BRIDGE_START = '<!-- crew-claude-bridge:start -->';
+const CLAUDE_BRIDGE_END = '<!-- crew-claude-bridge:end -->';
+const CLAUDE_DEFAULT_IMPORT_LINE = '@~/.claude/CLAUDE.md';
+const MAX_CLAUDE_MD_BYTES = 256 * 1024;
 
 const CANONICAL_HARNESSES = Object.freeze([
   'claude',
@@ -1035,67 +1039,326 @@ function reconcileStandaloneSkills(skillsDir, mirrorSkills, stopDir, labelPrefix
   return { mirrored: 0, pruned };
 }
 
-function syncClaudeCode(binPath, home, version, commitSha, opts) {
-  const claudeRoot = opts.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
-  const pluginsRoot = path.join(claudeRoot, 'plugins');
-  const hasDir = fs.existsSync(claudeRoot);
-  if (!binPath && !hasDir) return { id: 'claude', harness: HARNESS_DISPLAY_LABELS.claude, detected: false, action: 'skipped (not installed)' };
-  if (opts.dryRun) {
-    return { id: 'claude', harness: HARNESS_DISPLAY_LABELS.claude, detected: true, binary: binPath || claudeRoot, action: `would update to v${version}` };
+function lstatExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+function resolveStopDir(targetRoot, home) {
+  const resolvedHome = path.resolve(home);
+  const resolvedTarget = path.resolve(targetRoot);
+  const insideHome =
+    resolvedTarget === resolvedHome || resolvedTarget.startsWith(`${resolvedHome}${path.sep}`);
+  return insideHome ? resolvedHome : path.dirname(resolvedTarget);
+}
+
+function isClaudeProfileDirectory(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    for (const marker of ['settings.json', '.claude.json', 'plugins', 'projects']) {
+      if (lstatExists(path.join(dirPath, marker))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function discoverClaudeConfigRoots(home, env = process.env, binPath = null) {
+  const safeEnv = env || process.env;
+  const explicit = typeof safeEnv.CLAUDE_CONFIG_DIR === 'string' && safeEnv.CLAUDE_CONFIG_DIR.trim()
+    ? safeEnv.CLAUDE_CONFIG_DIR.trim()
+    : '';
+  if (explicit) {
+    const root = path.resolve(explicit);
+    return lstatExists(root) || binPath ? [root] : [];
   }
 
+  const roots = [];
+  const defaultRoot = path.join(home, '.claude');
+  if (lstatExists(defaultRoot) || binPath) {
+    roots.push(defaultRoot);
+  }
+
+  try {
+    const homeSt = fs.lstatSync(home);
+    if (!homeSt.isSymbolicLink() && homeSt.isDirectory()) {
+      const entries = fs.readdirSync(home).sort();
+      for (const name of entries) {
+        if (!/^\.claude-[A-Za-z0-9._-]+$/.test(name)) continue;
+        const candidate = path.join(home, name);
+        if (isClaudeProfileDirectory(candidate)) {
+          roots.push(candidate);
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable home directory
+  }
+
+  return roots;
+}
+
+function hasClaudeDefaultImport(text, defaultClaudeRoot = null) {
+  const src = String(text || '');
+  const resolvedDefaultMd =
+    typeof defaultClaudeRoot === 'string' && defaultClaudeRoot.trim()
+      ? path.join(path.resolve(defaultClaudeRoot.trim()), 'CLAUDE.md')
+      : '';
+  for (const rawLine of src.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('@')) continue;
+    const ref = line.slice(1).trim();
+    if (
+      ref === '~/.claude/CLAUDE.md' ||
+      ref === '$HOME/.claude/CLAUDE.md' ||
+      (resolvedDefaultMd && ref === resolvedDefaultMd)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripMarkedBlocksLinear(text, startMarker, endMarker) {
+  const src = String(text || '');
+  if (!startMarker || !endMarker) return src;
+  let out = '';
+  let cursor = 0;
+  while (cursor < src.length) {
+    const startIdx = src.indexOf(startMarker, cursor);
+    if (startIdx === -1) {
+      out += src.slice(cursor);
+      break;
+    }
+    out += src.slice(cursor, startIdx);
+    const endIdx = src.indexOf(endMarker, startIdx + startMarker.length);
+    if (endIdx === -1) {
+      out += src.slice(startIdx);
+      break;
+    }
+    cursor = endIdx + endMarker.length;
+  }
+  return out;
+}
+
+function syncSecondaryClaudeMdHygiene(claudeRoot, home, stopDir = null, env = process.env) {
+  if (typeof claudeRoot !== 'string' || !claudeRoot.trim() || claudeRoot.includes('\0')) {
+    throw new Error('Invalid Claude config root');
+  }
+  const resolvedRoot = path.resolve(claudeRoot.trim());
+  const defaultRoot = path.resolve(path.join(home, '.claude'));
+  const claudeMdPath = path.join(resolvedRoot, 'CLAUDE.md');
+
+  if (resolvedRoot === defaultRoot) {
+    return {
+      changed: false,
+      isSecondary: false,
+      inheritedDefaultClaudeMd: false,
+      deduplicatedBridge: false,
+      path: claudeMdPath,
+    };
+  }
+
+  const effStop = stopDir || resolveStopDir(resolvedRoot, home);
+  assertNoAncestorSymlinks(claudeMdPath, 'Claude CLAUDE.md', effStop);
+  const mdStat = assertNotSymlinkIfExists(claudeMdPath, 'Claude CLAUDE.md');
+  if (mdStat && !mdStat.isFile()) {
+    throw new Error(`Invalid Claude CLAUDE.md: must be a regular file (${claudeMdPath})`);
+  }
+  const existing = mdStat
+    ? readRegularFileBounded(claudeMdPath, MAX_CLAUDE_MD_BYTES, 'Claude CLAUDE.md', effStop)
+    : '';
+
+  let defaultText = '';
+  let defaultClaudeMdExists = false;
+  let defaultHasCrewBridge = false;
+  try {
+    const defStop = resolveStopDir(defaultRoot, home);
+    const defMdPath = path.join(defaultRoot, 'CLAUDE.md');
+    assertNoAncestorSymlinks(defMdPath, 'Default Claude CLAUDE.md', defStop);
+    const defStat = assertNotSymlinkIfExists(defMdPath, 'Default Claude CLAUDE.md');
+    if (defStat && defStat.isFile() && defStat.size > 0 && defStat.size <= MAX_CLAUDE_MD_BYTES) {
+      defaultText = readRegularFileBounded(defMdPath, MAX_CLAUDE_MD_BYTES, 'Default Claude CLAUDE.md', defStop);
+      defaultClaudeMdExists = Boolean(defaultText.trim());
+      defaultHasCrewBridge = defaultText.includes(CLAUDE_BRIDGE_START) && defaultText.includes(CLAUDE_BRIDGE_END);
+    }
+  } catch {
+    defaultClaudeMdExists = false;
+    defaultHasCrewBridge = false;
+  }
+
+  if (!defaultClaudeMdExists) {
+    return {
+      changed: false,
+      isSecondary: true,
+      inheritedDefaultClaudeMd: false,
+      deduplicatedBridge: false,
+      path: claudeMdPath,
+    };
+  }
+
+  const safeEnv = env || process.env;
+  const noDefaultImport = String(safeEnv.CREW_CLAUDE_NO_IMPORT || '').trim() === '1';
+
+  let bodyText = existing.replace(/\r\n/g, '\n').trim();
+  let inheritedDefaultClaudeMd = false;
+  if (!noDefaultImport) {
+    if (!hasClaudeDefaultImport(bodyText, defaultRoot)) {
+      bodyText = bodyText
+        ? `${CLAUDE_DEFAULT_IMPORT_LINE}\n\n${bodyText}`
+        : CLAUDE_DEFAULT_IMPORT_LINE;
+    }
+    inheritedDefaultClaudeMd = true;
+  } else if (hasClaudeDefaultImport(bodyText, defaultRoot)) {
+    inheritedDefaultClaudeMd = true;
+  }
+
+  let deduplicatedBridge = false;
+  if (
+    inheritedDefaultClaudeMd &&
+    defaultHasCrewBridge &&
+    bodyText.includes(CLAUDE_BRIDGE_START) &&
+    bodyText.includes(CLAUDE_BRIDGE_END)
+  ) {
+    bodyText = stripMarkedBlocksLinear(bodyText, CLAUDE_BRIDGE_START, CLAUDE_BRIDGE_END)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    deduplicatedBridge = true;
+  }
+
+  if (!inheritedDefaultClaudeMd && !deduplicatedBridge) {
+    return {
+      changed: false,
+      isSecondary: true,
+      inheritedDefaultClaudeMd: false,
+      deduplicatedBridge: false,
+      path: claudeMdPath,
+    };
+  }
+
+  const next = bodyText ? `${bodyText}\n` : '';
+  if (next === existing) {
+    return {
+      changed: false,
+      isSecondary: true,
+      inheritedDefaultClaudeMd,
+      deduplicatedBridge,
+      path: claudeMdPath,
+    };
+  }
+
+  writeAtomicNoFollow(claudeMdPath, next, 'Claude CLAUDE.md', 0o600, effStop);
+  return {
+    changed: true,
+    isSecondary: true,
+    inheritedDefaultClaudeMd,
+    deduplicatedBridge,
+    path: claudeMdPath,
+  };
+}
+
+function syncSingleClaudeConfigRoot(claudeRoot, binPath, home, version, commitSha, opts) {
+  const stopDir = resolveStopDir(claudeRoot, home);
+  assertNoAncestorSymlinks(claudeRoot, 'Claude config root', stopDir);
+  const rootSt = assertNotSymlinkIfExists(claudeRoot, 'Claude config root');
+  if (rootSt && !rootSt.isDirectory()) {
+    throw new Error(`Invalid Claude config root: must be a directory (${claudeRoot})`);
+  }
+
+  const pluginsRoot = path.join(claudeRoot, 'plugins');
+  assertNoAncestorSymlinks(pluginsRoot, 'Claude plugins root', stopDir);
+  const pluginsSt = assertNotSymlinkIfExists(pluginsRoot, 'Claude plugins root');
+  if (pluginsSt && !pluginsSt.isDirectory()) {
+    throw new Error(`Invalid Claude plugins root: must be a directory (${pluginsRoot})`);
+  }
+
+  const mpDir = path.join(pluginsRoot, 'marketplaces', 'propellerhead');
+  const cacheParent = path.join(pluginsRoot, 'cache', 'propellerhead', 'propellerhead');
+  const targetCacheDir = path.join(cacheParent, version);
+  const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
+  const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
+  const settingsFile = path.join(claudeRoot, 'settings.json');
+  const claudeMdFile = path.join(claudeRoot, 'CLAUDE.md');
+  const isSecondary = path.resolve(claudeRoot) !== path.resolve(path.join(home, '.claude'));
+
+  // Validate existing configs and secondary CLAUDE.md safety BEFORE mutating disk
+  if (isSecondary) {
+    assertNoAncestorSymlinks(claudeMdFile, 'Claude CLAUDE.md', stopDir);
+    const mdSt = assertNotSymlinkIfExists(claudeMdFile, 'Claude CLAUDE.md');
+    if (mdSt) {
+      if (!mdSt.isFile()) {
+        throw new Error(`Invalid Claude CLAUDE.md: must be a regular file (${claudeMdFile})`);
+      }
+      readRegularFileBounded(claudeMdFile, MAX_CLAUDE_MD_BYTES, 'Claude CLAUDE.md', stopDir);
+    }
+  }
+
+  const knownStat = assertNotSymlinkIfExists(knownMpFile, 'known_marketplaces.json');
+  if (knownStat) assertNoAncestorSymlinks(knownMpFile, 'known_marketplaces.json', stopDir);
+  const known = knownStat
+    ? parseJsonPlainObject(readRegularFileBounded(knownMpFile, 1024 * 1024, 'known_marketplaces.json', stopDir), 'known_marketplaces.json')
+    : {};
+
+  const installedStat = assertNotSymlinkIfExists(installedFile, 'installed_plugins.json');
+  if (installedStat) assertNoAncestorSymlinks(installedFile, 'installed_plugins.json', stopDir);
+  const data = installedStat
+    ? parseJsonPlainObject(readRegularFileBounded(installedFile, 1024 * 1024, 'installed_plugins.json', stopDir), 'installed_plugins.json')
+    : { version: 2, plugins: {} };
+  data.plugins = assertPlainSubObject(data, 'plugins', 'installed_plugins.json');
+
+  const settingsStat = assertNotSymlinkIfExists(settingsFile, 'claude settings.json');
+  if (settingsStat) assertNoAncestorSymlinks(settingsFile, 'claude settings.json', stopDir);
+  const s = settingsStat
+    ? parseJsonPlainObject(readRegularFileBounded(settingsFile, 1024 * 1024, 'claude settings.json', stopDir), 'claude settings.json')
+    : {};
+  s.enabledPlugins = assertPlainSubObject(s, 'enabledPlugins', 'claude settings.json');
+  s.extraKnownMarketplaces = assertPlainSubObject(s, 'extraKnownMarketplaces', 'claude settings.json');
+
   const actions = [];
-  if (binPath) {
-    runCliSafe(binPath, ['plugin', 'marketplace', 'add', REPO_SLUG], opts.env);
-    runCliSafe(binPath, ['plugin', 'marketplace', 'update', 'propellerhead'], opts.env);
-    const up = runCliSafe(binPath, ['plugin', 'update', 'propellerhead@propellerhead'], opts.env);
+  if (binPath && !opts.noHooks) {
+    const defaultClaudeRoot = path.resolve(path.join(home, '.claude'));
+    const rootEnv =
+      path.resolve(claudeRoot) === defaultClaudeRoot && !(opts.env && opts.env.CLAUDE_CONFIG_DIR)
+        ? opts.env
+        : { ...(opts.env || {}), CLAUDE_CONFIG_DIR: claudeRoot };
+    runCliSafe(binPath, ['plugin', 'marketplace', 'add', REPO_SLUG], rootEnv);
+    runCliSafe(binPath, ['plugin', 'marketplace', 'update', 'propellerhead'], rootEnv);
+    const up = runCliSafe(binPath, ['plugin', 'update', 'propellerhead@propellerhead'], rootEnv);
     if (!up.ok) {
-      runCliSafe(binPath, ['plugin', 'install', 'propellerhead@propellerhead'], opts.env);
+      runCliSafe(binPath, ['plugin', 'install', 'propellerhead@propellerhead'], rootEnv);
     }
     actions.push('CLI updated');
   }
 
-  assertNoAncestorSymlinks(pluginsRoot, 'claude plugins dir', home);
-  assertNotSymlinkIfExists(claudeRoot, 'claude root');
-  assertNotSymlinkIfExists(pluginsRoot, 'claude plugins dir');
   fs.mkdirSync(pluginsRoot, { recursive: true });
-
-  const mpDir = path.join(pluginsRoot, 'marketplaces', 'propellerhead');
-  copyTreeFiltered(ROOT, mpDir, home);
-
-  const cacheParent = path.join(pluginsRoot, 'cache', 'propellerhead', 'propellerhead');
-  const targetCacheDir = path.join(cacheParent, version);
-  copyTreeFiltered(ROOT, targetCacheDir, home);
+  copyTreeFiltered(ROOT, mpDir, stopDir);
+  copyTreeFiltered(ROOT, targetCacheDir, stopDir);
   const cacheParentStat = assertNotSymlinkIfExists(cacheParent, 'claude cache parent');
   if (cacheParentStat && cacheParentStat.isDirectory()) {
     for (const sub of fs.readdirSync(cacheParent)) {
       const subPath = path.join(cacheParent, sub);
       const subStat = assertNotSymlinkIfExists(subPath, 'claude cache entry');
       if (sub !== version && subStat && subStat.isDirectory()) {
-        copyTreeFiltered(ROOT, subPath, home);
+        copyTreeFiltered(ROOT, subPath, stopDir);
       }
     }
   }
 
   const nowIso = new Date().toISOString();
-  const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
-  const knownStat = assertNotSymlinkIfExists(knownMpFile, 'known_marketplaces.json');
-  const known = knownStat
-    ? parseJsonPlainObject(readRegularFileBounded(knownMpFile, 1024 * 1024, 'known_marketplaces.json', home), 'known_marketplaces.json')
-    : {};
   known.propellerhead = {
     source: { source: 'github', repo: REPO_SLUG },
     installLocation: mpDir,
     lastUpdated: nowIso,
   };
-  writeAtomicNoFollow(knownMpFile, JSON.stringify(known, null, 2) + '\n', 'known_marketplaces.json', 0o600, home);
+  writeAtomicNoFollow(knownMpFile, JSON.stringify(known, null, 2) + '\n', 'known_marketplaces.json', 0o600, stopDir);
 
-  const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
-  const installedStat = assertNotSymlinkIfExists(installedFile, 'installed_plugins.json');
-  const data = installedStat
-    ? parseJsonPlainObject(readRegularFileBounded(installedFile, 1024 * 1024, 'installed_plugins.json', home), 'installed_plugins.json')
-    : { version: 2, plugins: {} };
-  data.plugins = assertPlainSubObject(data, 'plugins', 'installed_plugins.json');
   const prevEntry = Array.isArray(data.plugins['propellerhead@propellerhead']) && data.plugins['propellerhead@propellerhead'][0];
   data.plugins['propellerhead@propellerhead'] = [
     {
@@ -1107,23 +1370,63 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
       ...(commitSha ? { gitCommitSha: commitSha } : {}),
     },
   ];
-  writeAtomicNoFollow(installedFile, JSON.stringify(data, null, 2) + '\n', 'installed_plugins.json', 0o600, home);
+  writeAtomicNoFollow(installedFile, JSON.stringify(data, null, 2) + '\n', 'installed_plugins.json', 0o600, stopDir);
 
-  const settingsFile = path.join(claudeRoot, 'settings.json');
-  const settingsStat = assertNotSymlinkIfExists(settingsFile, 'claude settings.json');
-  const s = settingsStat
-    ? parseJsonPlainObject(readRegularFileBounded(settingsFile, 1024 * 1024, 'claude settings.json', home), 'claude settings.json')
-    : {};
-  s.enabledPlugins = assertPlainSubObject(s, 'enabledPlugins', 'claude settings.json');
-  s.enabledPlugins['propellerhead@propellerhead'] = true;
-  s.extraKnownMarketplaces = assertPlainSubObject(s, 'extraKnownMarketplaces', 'claude settings.json');
+  s.enabledPlugins['propellerhead@propellerhead'] = !opts.noHooks;
   s.extraKnownMarketplaces.propellerhead = {
     source: { source: 'github', repo: REPO_SLUG },
   };
-  writeAtomicNoFollow(settingsFile, JSON.stringify(s, null, 2) + '\n', 'claude settings.json', 0o600, home);
+  writeAtomicNoFollow(settingsFile, JSON.stringify(s, null, 2) + '\n', 'claude settings.json', 0o600, stopDir);
 
-  actions.push(`cache synced -> v${version}`);
-  return { id: 'claude', harness: HARNESS_DISPLAY_LABELS.claude, detected: true, binary: binPath || claudeRoot, action: actions.join(' · ') };
+  const mdHygiene = syncSecondaryClaudeMdHygiene(claudeRoot, home, stopDir, opts.env);
+  if (opts.noHooks) {
+    actions.push(`cache synced (no-hooks) -> v${version}`);
+  } else {
+    actions.push(`cache synced -> v${version}`);
+  }
+  if (mdHygiene.deduplicatedBridge) {
+    actions.push('deduplicated CLAUDE.md bridge');
+  } else if (mdHygiene.inheritedDefaultClaudeMd && mdHygiene.changed) {
+    actions.push('linked @~/.claude/CLAUDE.md');
+  }
+  return { claudeRoot, note: actions.join(' · '), mdHygiene };
+}
+
+function syncClaudeCode(binPath, home, version, commitSha, opts) {
+  const roots = discoverClaudeConfigRoots(home, opts.env, binPath);
+  if (roots.length === 0) {
+    return { id: 'claude', harness: HARNESS_DISPLAY_LABELS.claude, detected: false, action: 'skipped (not installed)' };
+  }
+  const profileNames = roots.map((r) => path.basename(r));
+  const profileSuffix = roots.length > 1
+    ? ` across ${roots.length} profiles (${profileNames.join(', ')})`
+    : '';
+
+  if (opts.dryRun) {
+    return {
+      id: 'claude',
+      harness: HARNESS_DISPLAY_LABELS.claude,
+      detected: true,
+      binary: binPath || roots[0],
+      profiles: profileNames,
+      action: `would update${profileSuffix} to v${version}`,
+    };
+  }
+
+  let primaryNote = `cache synced -> v${version}`;
+  for (let i = 0; i < roots.length; i += 1) {
+    const synced = syncSingleClaudeConfigRoot(roots[i], binPath, home, version, commitSha, opts);
+    if (i === 0) primaryNote = synced.note;
+  }
+
+  return {
+    id: 'claude',
+    harness: HARNESS_DISPLAY_LABELS.claude,
+    detected: true,
+    binary: binPath || roots[0],
+    profiles: profileNames,
+    action: `${primaryNote}${profileSuffix}`,
+  };
 }
 
 function syncCodex(binPath, home, version, opts) {
@@ -1383,7 +1686,24 @@ function syncOpenCode(bins, home, version, opts) {
   const ocDir = path.join(home, '.config', 'opencode', 'plugins');
   if (ocBin || fs.existsSync(path.join(home, '.config', 'opencode'))) {
     if (opts.dryRun) {
-      return { id: 'opencode', harness: HARNESS_DISPLAY_LABELS.opencode, detected: true, binary: ocBin || ocDir, action: `would sync propellerhead.mjs -> v${version}` };
+      return {
+        id: 'opencode',
+        harness: HARNESS_DISPLAY_LABELS.opencode,
+        detected: true,
+        binary: ocBin || ocDir,
+        action: opts.noHooks
+          ? `would skip opencode hook plugin (no-hooks) -> v${version}`
+          : `would sync propellerhead.mjs -> v${version}`,
+      };
+    }
+    if (opts.noHooks) {
+      return {
+        id: 'opencode',
+        harness: HARNESS_DISPLAY_LABELS.opencode,
+        detected: true,
+        binary: ocBin || ocDir,
+        action: `skipped opencode hook plugin (no-hooks) -> v${version}`,
+      };
     }
     assertNoAncestorSymlinks(ocDir, 'opencode plugins dir', home);
     assertNotSymlinkIfExists(ocDir, 'opencode plugins dir');
@@ -1447,7 +1767,8 @@ function syncAllHarnesses(options = {}) {
   };
 
   const antigravityMode = resolveAntigravityMode(options, env);
-  const opts = { env, dryRun, antigravityMode, mirrorSkills };
+  const noHooks = options.noHooks === true || String((env && env.CREW_MANAGED_INSTALL) || '').trim() === '1';
+  const opts = { env, dryRun, antigravityMode, mirrorSkills, noHooks };
   const results = [];
   if (include('claude')) results.push(runHarnessSync('claude', () => syncClaudeCode(bins.claude, home, version, commitSha, opts)));
   if (include('codex')) results.push(runHarnessSync('codex', () => syncCodex(bins.codex, home, version, opts)));
@@ -1459,7 +1780,7 @@ function syncAllHarnesses(options = {}) {
   if (include('opencode')) results.push(runHarnessSync('opencode', () => syncOpenCode(bins, home, version, opts)));
   if (include('cursor')) {
     results.push(runHarnessSync('cursor', () => {
-      const cursorRes = syncCursorHarness({ rootDir: ROOT, pluginId: 'propellerhead', version, env, home, dryRun, syncItems: SYNC_ITEMS });
+      const cursorRes = syncCursorHarness({ rootDir: ROOT, pluginId: 'propellerhead', version, env, home, dryRun, noHooks, syncItems: SYNC_ITEMS });
       return { ...cursorRes, id: 'cursor', harness: cursorRes.harness || HARNESS_DISPLAY_LABELS.cursor };
     }));
   }
@@ -1527,6 +1848,7 @@ function parseCliArgs(argv = []) {
     pull: false,
     noPull: false,
     mirrorSkills: false,
+    noHooks: false,
     json: false,
     help: false,
     harnesses: null,
@@ -1552,6 +1874,7 @@ function parseCliArgs(argv = []) {
       opts.pull = false;
       opts.noPull = true;
     } else if (arg === '--mirror-skills') opts.mirrorSkills = true;
+    else if (arg === '--no-hooks') opts.noHooks = true;
     else if (arg === '--json') opts.json = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--harness' || arg === '--harnesses') {
@@ -1606,6 +1929,7 @@ function formatUsage() {
     '  --antigravity-skills                  Use 1x skills mode on Antigravity (default)',
     '  --antigravity-agents                  Restore native 4x custom plugin agents on Antigravity',
     '  --mirror-skills                       Mirror standalone skills into ~/.codex/skills and ~/.grok/skills (default prunes duplicates)',
+    '  --no-hooks                            Sync plugin files without enabling standalone Claude/Cursor/OpenCode hooks (managed mode)',
     '  --sloptimize[=auto|enabled|disabled]  Configure SlopTimize (st) token-savings mode (default: CREW_SLOPTIMIZE_MODE or auto)',
     '  --no-sloptimize                       Disable SlopTimize (st) token savings',
     '  --graph-nav[=auto|enabled|disabled]   Configure CrewGraph (crew-graph) graph-navigation mode (default: CREW_GRAPH_NAVIGATION_MODE or auto)',
@@ -1637,6 +1961,7 @@ if (require.main === module) {
       dryRun: parsed.dryRun,
       autoPull: Boolean(parsed.pull),
       mirrorSkills: Boolean(parsed.mirrorSkills),
+      noHooks: Boolean(parsed.noHooks),
       harnesses: parsed.harnesses,
       antigravityMode: parsed.antigravityMode,
       sloptimizeMode: parsed.sloptimizeMode,
@@ -1681,4 +2006,11 @@ module.exports = {
   syncAntigravityGlobalRule,
   syncAllHarnesses,
   formatSyncReport,
+  CLAUDE_BRIDGE_START,
+  CLAUDE_BRIDGE_END,
+  CLAUDE_DEFAULT_IMPORT_LINE,
+  isClaudeProfileDirectory,
+  discoverClaudeConfigRoots,
+  hasClaudeDefaultImport,
+  syncSecondaryClaudeMdHygiene,
 };

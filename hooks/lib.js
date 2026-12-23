@@ -63,7 +63,15 @@ function crewConfigDir(env = process.env) {
 
 function claudeDir(env = process.env) {
   const safeEnv = env || process.env;
-  return safeEnv.CLAUDE_CONFIG_DIR || path.join(getHomeDir(safeEnv), '.claude');
+  const raw = typeof safeEnv.CLAUDE_CONFIG_DIR === 'string' ? safeEnv.CLAUDE_CONFIG_DIR.trim() : '';
+  return raw ? path.resolve(raw) : path.join(getHomeDir(safeEnv), '.claude');
+}
+
+function claudeDirs(env = process.env) {
+  const safeEnv = env || process.env;
+  const active = claudeDir(safeEnv);
+  const defaultRoot = path.resolve(path.join(getHomeDir(safeEnv), '.claude'));
+  return active !== defaultRoot ? [active, defaultRoot] : [active];
 }
 
 function telemetryDir(env = process.env) {
@@ -270,6 +278,7 @@ module.exports = {
   crewConfigDir,
   resolveCrewConfigDir,
   claudeDir,
+  claudeDirs,
   telemetryDir,
   atomicWriteFile,
   estimateTokens,

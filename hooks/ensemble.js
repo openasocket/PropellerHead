@@ -189,6 +189,41 @@ function safeExists(targetPath) {
   }
 }
 
+function isSafeNonSymlinkDir(targetPath) {
+  try {
+    if (!targetPath) return false;
+    const st = fs.lstatSync(targetPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isSafeNonSymlinkFile(targetPath) {
+  try {
+    if (!targetPath) return false;
+    const st = fs.lstatSync(targetPath);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readClaudeEnabledPluginsSafe(claudeRoot) {
+  try {
+    if (!isSafeNonSymlinkDir(claudeRoot)) return null;
+    const settingsPath = path.join(claudeRoot, 'settings.json');
+    if (!isSafeNonSymlinkFile(settingsPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    if (parsed && parsed.enabledPlugins && typeof parsed.enabledPlugins === 'object' && !Array.isArray(parsed.enabledPlugins)) {
+      return parsed.enabledPlugins;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function safeReadDirLower(dirPath) {
   if (!safeExists(dirPath)) return null;
   try {
@@ -437,7 +472,10 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
 
   const home = getHomeDir(safeEnv);
   const xdgConfig = safeEnv.XDG_CONFIG_HOME || path.join(home, '.config');
-  const claudeRoot = safeEnv.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  const defaultClaudeRoot = path.resolve(path.join(home, '.claude'));
+  const rawClaudeDir = typeof safeEnv.CLAUDE_CONFIG_DIR === 'string' ? safeEnv.CLAUDE_CONFIG_DIR.trim() : '';
+  const claudeRoot = rawClaudeDir ? path.resolve(rawClaudeDir) : defaultClaudeRoot;
+  const claudeRoots = claudeRoot !== defaultClaudeRoot ? [claudeRoot, defaultClaudeRoot] : [claudeRoot];
   const codexRoot = safeEnv.CODEX_HOME || path.join(home, '.codex');
   const copilotRoot = safeEnv.COPILOT_HOME || path.join(home, '.copilot');
   const grokInstalledDir = path.join(home, '.grok', 'installed-plugins');
@@ -473,7 +511,7 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
   const explicitOverride = Boolean(safeEnv && safeEnv.CREW_HARNESS && String(safeEnv.CREW_HARNESS).trim());
   const harnessRootExists = (h) => {
     switch (h) {
-      case 'claude': return safeExists(claudeRoot);
+      case 'claude': return claudeRoots.some((r) => isSafeNonSymlinkDir(r));
       case 'codex': return safeExists(codexRoot);
       case 'copilot': return safeExists(copilotRoot);
       case 'grok': return safeExists(path.join(home, '.grok'));
@@ -495,16 +533,14 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
 
   let claudeEnabled = null;
   if (shouldScan('claude')) {
-    const claudeSettingsPath = path.join(claudeRoot, 'settings.json');
-    if (safeExists(claudeSettingsPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
-        if (parsed && parsed.enabledPlugins && typeof parsed.enabledPlugins === 'object') {
-          claudeEnabled = parsed.enabledPlugins;
-        }
-      } catch {
-        /* ignore malformed settings */
+    const activeEnabled = readClaudeEnabledPluginsSafe(claudeRoot);
+    if (claudeRoot !== defaultClaudeRoot) {
+      const fallbackEnabled = readClaudeEnabledPluginsSafe(defaultClaudeRoot);
+      if (fallbackEnabled || activeEnabled) {
+        claudeEnabled = { ...(fallbackEnabled || {}), ...(activeEnabled || {}) };
       }
+    } else {
+      claudeEnabled = activeEnabled;
     }
   }
 
@@ -524,19 +560,28 @@ function detectCrewEnsemble(selfId = 'propellerhead', cwd = process.cwd(), env =
       continue;
     }
 
-    // 1. Claude Code (.claude)
+    // 1. Claude Code (.claude, with read-only fallback from CLAUDE_CONFIG_DIR to ~/.claude)
     if (shouldScan('claude') && claudeEnabled && claudeEnabled[`${id}@${id}`] === true) {
       detected.add(id);
       continue;
     }
-    if (
-      shouldScan('claude') &&
-      !claudeExplicitlyDisabled &&
-      (safeExists(path.join(claudeRoot, 'plugins', 'marketplaces', id)) ||
-        safeExists(path.join(claudeRoot, 'plugins', 'cache', id)))
-    ) {
-      detected.add(id);
-      continue;
+    if (shouldScan('claude') && !claudeExplicitlyDisabled) {
+      let foundInClaude = false;
+      for (const cRoot of claudeRoots) {
+        if (!isSafeNonSymlinkDir(cRoot)) continue;
+        const pluginsDir = path.join(cRoot, 'plugins');
+        if (!isSafeNonSymlinkDir(pluginsDir)) continue;
+        const mpEntry = path.join(pluginsDir, 'marketplaces', id);
+        const cacheEntry = path.join(pluginsDir, 'cache', id);
+        if (isSafeNonSymlinkDir(mpEntry) || isSafeNonSymlinkDir(cacheEntry)) {
+          foundInClaude = true;
+          break;
+        }
+      }
+      if (foundInClaude) {
+        detected.add(id);
+        continue;
+      }
     }
 
     // 2. OpenAI Codex (.codex)
